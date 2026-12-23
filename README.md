@@ -209,6 +209,9 @@ cd Better-Events
 On Windows, use `gradlew.bat build`. This also runs the tests. The mod is saved as
 `build/libs/betterevents-neoforge-1.21.1-<version>.jar`; the file ending in `-sources.jar` is not the mod.
 
+Pushing a tag that starts with `v` builds the mod and publishes a GitHub release. Set `mod_version` in
+`gradle.properties` to the same version first, because the jar takes its version from there and not from the tag.
+
 ## Help and license
 
 Report problems on the [issue tracker](https://github.com/sennecools/Better-Events/issues). Include your log, but remove
