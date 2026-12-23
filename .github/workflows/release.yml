@@ -1,4 +1,5 @@
 name: Release
+# modrinth_id: bOU34kxF (https://modrinth.com/mod/better-events)
 
 on:
   push:
