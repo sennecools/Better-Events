@@ -1,5 +1,12 @@
 # Better-Events
 
+[![CI](https://github.com/sennecools/Better-Events/actions/workflows/ci.yml/badge.svg)](https://github.com/sennecools/Better-Events/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/sennecools/Better-Events?label=version&color=blue)](https://github.com/sennecools/Better-Events/releases)
+![Minecraft 1.21.1](https://img.shields.io/badge/Minecraft-1.21.1-62B47A)
+![Loader: NeoForge](https://img.shields.io/badge/loader-NeoForge-F16436)
+![Side: server only](https://img.shields.io/badge/side-server_only-8A2BE2)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
 Short, automatic events for your Minecraft server. Every two hours (by default) Better-Events picks an event such as a
 scavenger hunt, fishing derby or trivia question, keeps score, and rewards everyone who took part.
 
@@ -12,7 +19,18 @@ scavenger hunt, fishing derby or trivia question, keeps score, and rewards every
 | **Players** | Install nothing. Vanilla clients can join, unless another mod on your server needs a client install. |
 | **Optional mods** | [Cobblemon, SimpleEconomy and Better-Leveling](#optional-mods) |
 
-## Installation
+## Features
+
+- **Nine event types.** Four work on any server, two are made for All the Mods 10 and three for All the Mons.
+- **Runs by itself.** Events start on a timer, wait until enough players are online and the TPS is healthy, and never
+  repeat the previous type when another one is available.
+- **Clear for players.** Boss bar, titles, sounds and a final countdown, which each player can hide with `/event hide`.
+- **Rewards for everyone who scores.** Items, plus coins and XP through [optional mods](#optional-mods), with extra for the
+  top three and a bonus when the whole server reaches the community goal.
+- **Discord messages.** Optional webhook posts when an event starts and ends.
+- **Safe to change live.** `/event reload` checks the whole config and keeps the old settings if something is wrong.
+
+## Quickstart
 
 1. **Add the mod.** Download `betterevents-neoforge-1.21.1-<version>.jar` from the
    [releases page](https://github.com/sennecools/Better-Events/releases), or [build it yourself](#build-from-source), and
@@ -25,7 +43,18 @@ To check that it works, run `/event`. It shows how long until the next event. To
 
 ## Configuration
 
-All settings are in `config/betterevents.json`. This is a complete, working example that uses the default values:
+All settings are in `config/betterevents.json`. You only need to write the settings you want to change. For example, an
+event every hour on an All the Mods 10 server, once five players are online:
+
+```json
+{
+  "profile": "atm10",
+  "intervalMinutes": 60,
+  "minPlayers": 5
+}
+```
+
+This is a complete, working example for the `shared` profile that uses the default values:
 
 ```json
 {
@@ -177,7 +206,8 @@ cd Better-Events
 ./gradlew build
 ```
 
-On Windows, use `gradlew.bat build`. The mod is saved in `build/libs/`.
+On Windows, use `gradlew.bat build`. This also runs the tests. The mod is saved as
+`build/libs/betterevents-neoforge-1.21.1-<version>.jar`; the file ending in `-sources.jar` is not the mod.
 
 ## Help and license
 
