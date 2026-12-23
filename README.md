@@ -19,6 +19,14 @@ scavenger hunt, fishing derby or trivia question, keeps score, and rewards every
 | **Players** | Install nothing. Vanilla clients can join, unless another mod on your server needs a client install. |
 | **Optional mods** | [Cobblemon, SimpleEconomy and Better-Leveling](#optional-mods) |
 
+## Screenshots
+
+![An active Scavenger Hunt: the boss bar shows time left, rank and points, and the action bar confirms a +15 point submission](docs/screenshots/event-active.png)
+
+| Event start | Results and rewards |
+|:-:|:-:|
+| ![Event start with a gold Scavenger Hunt title, a full boss bar and the target items listed in chat](docs/screenshots/event-start.png) | ![Event results with the top three in chat, winner fireworks and reward items in the hotbar](docs/screenshots/event-results.png) |
+
 ## Features
 
 - **Nine event types.** Four work on any server, two are made for All the Mods 10 and three for All the Mons.
