@@ -83,6 +83,10 @@ public final class EventsApi {
         json.addProperty("duration", Presentation.secondsLeft(round.endMillis() - round.startMillis()));
         json.addProperty("task", EventText.task(round));
         json.addProperty("how", how(type));
+        if (type == EventType.SCAVENGER_HUNT) {
+            json.addProperty("screenTask", EventText.screenTask(round));
+            json.addProperty("screenHow", EventText.HAND_IN_RULES);
+        }
         json.addProperty("objective", Presentation.instructions(round));
 
         json.addProperty("score", round.score(player));

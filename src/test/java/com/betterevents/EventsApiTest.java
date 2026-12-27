@@ -252,6 +252,32 @@ class EventsApiTest {
     }
 
     @Test
+    void onlyARunningHuntHasTextsForTheHandInButton() {
+        controller = controller(config("atm10", 100, REWARDS), 7);
+        List<JsonObject> others = new ArrayList<>(List.of(snapshot(ALEX)));
+        for (EventType type : List.of(EventType.WORD_SCRAMBLE, EventType.TRIVIA, EventType.FISHING_DERBY,
+                EventType.PRECISION_CRAFT, EventType.VARIETY_MOB_BOUNTY)) {
+            start(type);
+            others.add(snapshot(ALEX));
+            controller.stop();
+        }
+
+        int goal = start(EventType.SCAVENGER_HUNT).targets().size();
+        JsonObject hunt = snapshot(ALEX);
+        assertEquals("Find these " + goal + " items and hand them in here", text(hunt, "screenTask"));
+        assertEquals("One of each is taken. Renamed or enchanted items only count in your hand.", text(hunt, "screenHow"));
+        assertEquals("Find the " + goal + " items, then use /event submit", text(hunt, "task"));
+        assertEquals("Hold or carry the items and use /event submit. One of each is taken. "
+                + "Renamed or enchanted items only count in your hand.", text(hunt, "how"));
+
+        controller.stop();
+        others.add(snapshot(ALEX));
+        for (JsonObject other : others) {
+            assertFalse(other.has("screenTask") || other.has("screenHow"), other::toString);
+        }
+    }
+
+    @Test
     void everyStepSaysWhatToDraw() {
         Map<EventType, Set<String>> kinds = Map.of(EventType.SCAVENGER_HUNT, Set.of("item"),
                 EventType.PRECISION_CRAFT, Set.of("item", "potion"), EventType.VARIETY_MOB_BOUNTY, Set.of("entity"));

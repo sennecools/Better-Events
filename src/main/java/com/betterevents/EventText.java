@@ -12,6 +12,7 @@ import net.minecraft.resources.ResourceLocation;
 
 /** Everything players read about what to do, how it counts and what it pays. */
 final class EventText {
+    static final String HAND_IN_RULES = "One of each is taken. Renamed or enchanted items only count in your hand.";
     private static final int MAX_BAR_QUESTION = 55;
 
     private EventText() {
@@ -28,12 +29,16 @@ final class EventText {
         };
     }
 
+    /** The task of a scavenger hunt on a screen that has its own hand-in button. */
+    static String screenTask(Round round) {
+        return "Find these " + round.goal() + " items and hand them in here";
+    }
+
     static String how(EventType type) {
         return switch (type) {
             case WORD_SCRAMBLE -> "Type only the word in chat. Nobody else sees a right answer.";
             case TRIVIA -> "Type only the answer in chat. Nobody else sees a right answer.";
-            case SCAVENGER_HUNT -> "Hold or carry the items and use /event submit. One of each is taken. "
-                    + "Renamed or enchanted items only count in your hand.";
+            case SCAVENGER_HUNT -> "Hold or carry the items and use /event submit. " + HAND_IN_RULES;
             case PRECISION_CRAFT -> "Craft each item yourself during the event. "
                     + "Brew the potion too and take it out of the stand yourself.";
             case VARIETY_MOB_BOUNTY -> "Each mob on the list counts once. You must land the last hit.";

@@ -94,6 +94,18 @@ class EventTextTest {
     }
 
     @Test
+    void huntOnTheScreenPointsAtTheButton() {
+        for (Round round : rounds(EventType.SCAVENGER_HUNT)) {
+            int goal = round.targets().size();
+            assertTrue(goal > 1);
+            assertEquals("Find these " + goal + " items and hand them in here", EventText.screenTask(round));
+        }
+        assertEquals("One of each is taken. Renamed or enchanted items only count in your hand.", EventText.HAND_IN_RULES);
+        assertEquals("Hold or carry the items and use /event submit. One of each is taken. "
+                + "Renamed or enchanted items only count in your hand.", EventText.how(EventType.SCAVENGER_HUNT));
+    }
+
+    @Test
     void craftListAlwaysHoldsThePotionFromTheExplanation() {
         for (Round round : rounds(EventType.PRECISION_CRAFT)) {
             assertTrue(round.targets().contains(RoundContent.BREW_TARGET));
