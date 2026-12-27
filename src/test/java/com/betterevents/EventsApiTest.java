@@ -460,6 +460,9 @@ class EventsApiTest {
         assertEquals("ranking", text(sixth, "lastMode"));
         assertEquals(7, sixth.get("lastScorers").getAsInt());
         assertEquals(List.of("Player1=1", "Player2=2", "Player3=3", "Player4=4", "Player5=5"), rows(sixth, "lastTop", "place"));
+        for (JsonObject row : objects(sixth, "lastTop")) {
+            assertEquals(Set.of("name", "value", "place"), row.keySet());
+        }
         assertEquals("{\"coins\":25,\"xp\":25,\"items\":[{\"id\":\"minecraft:golden_carrot\",\"count\":2}]}",
                 sixth.get("lastReward").toString());
     }
@@ -492,6 +495,54 @@ class EventsApiTest {
                 assertFalse(json.has(absent), absent);
             }
         }
+    }
+
+    @Test
+    void allWinnersOfAQuizAreCountedBeyondTheShownRows() {
+        Round quiz = start(EventType.TRIVIA);
+        for (int player = 1; player <= 7; player++) {
+            quiz.answer(new UUID(0, player), "Player" + player, quiz.solution());
+        }
+        quiz.answer(UNSCORED, "Unscored", "no idea");
+        controller.stop();
+        JsonObject json = snapshot(UNSCORED);
+
+        assertEquals(7, json.get("lastWinners").getAsInt());
+        assertEquals(List.of("Player1=true", "Player2=true", "Player3=true", "Player4=true", "Player5=true"),
+                rows(json, "lastTop", "won"));
+    }
+
+    @Test
+    void onlyWhoFinishedTheListWonAndGotTheFullReward() {
+        controller = controller(config(0, REWARDS), 7);
+        Round hunt = start(EventType.SCAVENGER_HUNT);
+        UUID third = new UUID(0, 3);
+        hunt.submit(ALEX, "Alex", hunt.targets().getFirst());
+        hunt.targets().forEach(target -> hunt.submit(STEVE, "Steve", target));
+        hunt.targets().forEach(target -> hunt.submit(third, "Third", target));
+        controller.stop();
+        JsonObject json = snapshot(ALEX);
+
+        assertEquals(2, json.get("lastWinners").getAsInt());
+        assertEquals(List.of("Steve=true", "Third=true", "Alex=false"), rows(json, "lastTop", "won"));
+        assertEquals(Map.of(STEVE, REWARDS.event(), third, REWARDS.event(), ALEX, REWARDS.participation()),
+                Rewards.payouts(controller.lastConfig(), hunt));
+    }
+
+    @Test
+    void anEventWithoutWinnersSaysZero() {
+        for (EventType type : List.of(EventType.SCAVENGER_HUNT, EventType.TRIVIA)) {
+            start(type);
+            controller.stop();
+            assertEquals(0, snapshot(ALEX).get("lastWinners").getAsInt());
+            assertTrue(snapshot(ALEX).getAsJsonArray("lastTop").isEmpty());
+        }
+
+        Round hunt = start(EventType.SCAVENGER_HUNT);
+        hunt.submit(ALEX, "Alex", hunt.targets().getFirst());
+        controller.stop();
+        assertEquals(0, snapshot(ALEX).get("lastWinners").getAsInt());
+        assertEquals(List.of("Alex=false"), rows(snapshot(ALEX), "lastTop", "won"));
     }
 
     @Test

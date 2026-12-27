@@ -141,10 +141,15 @@ public final class EventsApi {
         json.addProperty("lastMode", mode.id());
         JsonArray top = top(standings);
         for (int index = 0; index < top.size(); index++) {
-            top.get(index).getAsJsonObject().addProperty("place", index + 1);
+            JsonObject row = top.get(index).getAsJsonObject();
+            row.addProperty("place", index + 1);
+            if (mode != EventType.Mode.RANKING) {
+                row.addProperty("won", last.reached(standings.get(index).id()));
+            }
         }
         json.add("lastTop", top);
         if (mode != EventType.Mode.RANKING) {
+            json.addProperty("lastWinners", standings.stream().filter(entry -> last.reached(entry.id())).count());
             return;
         }
         json.addProperty("lastScorers", standings.size());
