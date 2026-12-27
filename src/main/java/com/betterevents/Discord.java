@@ -30,7 +30,7 @@ final class Discord {
     }
 
     static void started(Round round, Config config) {
-        send(config, startPayload(round));
+        send(config, startPayload(round, config, ModList.get()::isLoaded));
     }
 
     static void finished(Round round, Config config) {
@@ -61,7 +61,7 @@ final class Discord {
         });
     }
 
-    static JsonObject startPayload(Round round) {
+    static JsonObject startPayload(Round round, Config config, Predicate<String> installed) {
         JsonObject embed = embed(Presentation.displayName(round.type()) + " started", START_COLOR,
             Instant.ofEpochMilli(round.startMillis()));
         // Not instructions(): "type the word in chat" would invite answers in the Discord channel.
@@ -69,7 +69,7 @@ final class Discord {
             .map(line -> escape(line, MAX_PROMPT))
             .collect(Collectors.joining("\n"));
         embed.addProperty("description",
-            assignment + "\nJoin the server to take part. " + Presentation.promise(round));
+            assignment + "\nJoin the server to take part. " + Presentation.promise(round, config, installed));
         JsonArray fields = new JsonArray();
         fields.add(field("Ends", "<t:" + round.endMillis() / 1000 + ":R>"));
         embed.add("fields", fields);

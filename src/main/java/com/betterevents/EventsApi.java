@@ -83,7 +83,7 @@ public final class EventsApi {
             json.addProperty("screenTask", EventText.screenTask(round));
             json.addProperty("screenHow", EventText.HAND_IN_RULES);
         }
-        json.addProperty("objective", Presentation.instructions(round));
+        json.addProperty("objective", Presentation.instructions(round, config, installed));
 
         json.addProperty("score", round.score(player));
         int rank = round.rank(player);

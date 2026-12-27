@@ -226,7 +226,7 @@ class EventTextTest {
     @Test
     void prizesLeaveOutWhatPaysNothing() {
         Config config = config(coins(500), Reward.NONE, new Reward(0, 0, Map.of("minecraft:diamond", 1)), coins(25));
-        assertEquals(List.of("1st place: 500 coins", "3rd place: 1x Diamond", "Everyone else who scores: 25 coins"),
+        assertEquals(List.of("1st place: 500 coins", "3rd place: 1x Diamond", "4th place and below: 25 coins"),
                 EventText.prizes(config, mod -> true));
         assertEquals(List.of("3rd place: 1x Diamond"), EventText.prizes(config, mod -> false));
         assertEquals(List.of(), EventText.prizes(config(Reward.NONE, Reward.NONE, Reward.NONE, Reward.NONE), mod -> true));

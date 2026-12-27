@@ -105,7 +105,7 @@ final class EventCommands {
             Config config = controller.activeConfig();
             long left = current.endMillis() - controller.now();
             lines.add(Presentation.displayName(current.type()) + ", " + Presentation.countdown(left) + " left");
-            lines.add(Presentation.instructions(current));
+            lines.add(Presentation.instructions(current, config, ModList.get()::isLoaded));
             switch (current.type().mode()) {
                 case RANKING -> lines.addAll(EventText.prizes(config, ModList.get()::isLoaded));
                 case FINISH -> {

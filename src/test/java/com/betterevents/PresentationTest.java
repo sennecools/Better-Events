@@ -84,7 +84,10 @@ class PresentationTest {
     void instructionsSayHowToTakePartAndWhoWins() {
         assertEquals(EventText.task(round()) + "\n" + EventText.how(EventType.APRICORN_HARVEST)
             + " Prizes for 1st, 2nd and 3rd. Everyone else who scores gets a little something.",
-            Presentation.instructions(round()));
+            Presentation.instructions(round(), Config.defaults(), mod -> true));
+        assertTrue(Presentation.instructions(round(), config(), mod -> true)
+            .endsWith("Prizes for 1st and 2nd. Scorers in 4th place or lower get a small reward."));
+        assertTrue(Presentation.instructions(round(), config(), mod -> false).endsWith("No prizes this round."));
         assertTrue(Presentation.instructions(round(EventType.WORD_SCRAMBLE))
             .endsWith("Everyone who gets it right wins the same reward."));
     }

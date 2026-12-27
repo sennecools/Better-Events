@@ -1,6 +1,7 @@
 package com.betterevents;
 
 import it.unimi.dsi.fastutil.ints.IntList;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -292,8 +293,18 @@ public final class Presentation {
                 Component.literal("See the task, your progress and the reward"))));
     }
 
+    // Older Better-UI versions look up this signature by name and cannot supply the prize table.
     static String instructions(Round round) {
-        return assignment(round) + "\n" + EventText.how(round.type()) + " " + promise(round);
+        return instructions(round, round.type().mode() == EventType.Mode.RANKING
+                ? "See /event status for this round's prizes." : winners(round.type()) + " wins the same reward.");
+    }
+
+    static String instructions(Round round, Config config, Predicate<String> installed) {
+        return instructions(round, promise(round, config, installed));
+    }
+
+    private static String instructions(Round round, String prizes) {
+        return assignment(round) + "\n" + EventText.how(round.type()) + " " + prizes;
     }
 
     /** What to do, with the list when there is one. */
@@ -305,11 +316,29 @@ public final class Presentation {
         };
     }
 
-    static String promise(Round round) {
-        return switch (round.type().mode()) {
-            case RANKING -> "Prizes for 1st, 2nd and 3rd. Everyone else who scores gets a little something.";
-            case FINISH, ANSWER -> winners(round.type()) + " wins the same reward.";
+    static String promise(Round round, Config config, Predicate<String> installed) {
+        if (round.type().mode() != EventType.Mode.RANKING) {
+            return winners(round.type()) + " wins the same reward.";
+        }
+        Config.Table table = config.activeRewards();
+        List<String> places = new ArrayList<>();
+        for (int place = 1; place <= 3; place++) {
+            if (!EventText.payable(table.place(place), installed).equals(Config.Reward.NONE)) {
+                places.add(EventText.ordinal(place));
+            }
+        }
+        String prizes = switch (places.size()) {
+            case 0 -> "";
+            case 1 -> "Prize for " + places.getFirst() + " place.";
+            case 2 -> "Prizes for " + String.join(" and ", places) + ".";
+            default -> "Prizes for 1st, 2nd and 3rd.";
         };
+        if (!EventText.payable(table.participation(), installed).equals(Config.Reward.NONE)) {
+            String participation = places.size() == 3 ? "Everyone else who scores gets a little something."
+                    : "Scorers in 4th place or lower get a small reward.";
+            return prizes.isEmpty() ? participation : prizes + " " + participation;
+        }
+        return prizes.isEmpty() ? "No prizes this round." : prizes;
     }
 
     private static String winners(EventType type) {

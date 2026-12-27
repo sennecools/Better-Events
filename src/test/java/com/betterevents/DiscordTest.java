@@ -79,7 +79,10 @@ class DiscordTest {
 
     @Test
     void startEmbedHasTheEndTime() {
-        JsonObject embed = embed(Discord.startPayload(round()));
+        JsonObject embed = embed(Discord.startPayload(round(), config(100), ALL_MODS));
+        String text = embed.get("description").getAsString();
+        assertTrue(text.contains("Prizes for 1st and 2nd."));
+        assertFalse(text.contains("3rd"));
         assertEquals("Apricorn Harvest started", embed.get("title").getAsString());
         assertEquals("<t:120:R>", field(embed, 0));
         assertEquals("1970-01-01T00:01:00Z", embed.get("timestamp").getAsString());
@@ -89,7 +92,7 @@ class DiscordTest {
     void neitherPayloadHoldsTheWord() {
         for (int seed = 0; seed < 50; seed++) {
             Round round = new Round(EventType.WORD_SCRAMBLE, PROFILE, 60_000, 120_000, new Random(seed));
-            String start = Discord.startPayload(round).toString();
+            String start = Discord.startPayload(round, config(100), ALL_MODS).toString();
             assertEquals(Round.Verdict.RIGHT, round.answer(new UUID(0, 1), "Alex", round.solution()));
             String payloads = start + Discord.podiumPayload(round, config(50), ALL_MODS, Instant.EPOCH);
             assertFalse(payloads.toLowerCase(Locale.ROOT).contains(round.solution().toLowerCase(Locale.ROOT)), payloads);
@@ -100,7 +103,7 @@ class DiscordTest {
     void quizStartDoesNotAskForAnswersInDiscord() {
         for (EventType type : new EventType[] {EventType.WORD_SCRAMBLE, EventType.TRIVIA}) {
             Round round = new Round(type, PROFILE, 60_000, 120_000, new Random(1));
-            String description = embed(Discord.startPayload(round)).get("description").getAsString();
+            String description = embed(Discord.startPayload(round, config(100), ALL_MODS)).get("description").getAsString();
             assertFalse(description.contains(EventText.how(type)));
             assertTrue(description.endsWith(
                 "\nJoin the server to take part. Everyone who gets it right wins the same reward."));
@@ -111,8 +114,9 @@ class DiscordTest {
     @EnumSource(EventType.class)
     void startTellsHowToWinAndNamesNoGoalInARanking(EventType type) {
         Round round = round(type);
-        String description = embed(Discord.startPayload(round)).get("description").getAsString();
-        assertTrue(description.endsWith("\nJoin the server to take part. " + Presentation.promise(round)), description);
+        String description = embed(Discord.startPayload(round, config(100), ALL_MODS)).get("description").getAsString();
+        assertTrue(description.endsWith("\nJoin the server to take part. " +
+                Presentation.promise(round, config(100), ALL_MODS)), description);
         if (type.mode() == EventType.Mode.RANKING) {
             for (String wrong : List.of("goal", "reach", "until you have", "/50")) {
                 assertFalse(description.toLowerCase(Locale.ROOT).contains(wrong), description);
@@ -215,7 +219,7 @@ class DiscordTest {
         });
         http.start();
         URI uri = URI.create("http://127.0.0.1:" + http.getAddress().getPort() + "/");
-        JsonObject payload = Discord.startPayload(round());
+        JsonObject payload = Discord.startPayload(round(), config(100), ALL_MODS);
         try {
             assertDoesNotThrow(() -> Discord.post(uri, payload).get(15, TimeUnit.SECONDS));
             assertEquals(payload, JsonParser.parseString(body.get()));

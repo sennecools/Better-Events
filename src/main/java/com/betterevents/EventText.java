@@ -98,7 +98,8 @@ final class EventText {
         for (int place = 1; place <= 3; place++) {
             addPrize(lines, ordinal(place) + " place", reward(table.place(place), installed));
         }
-        addPrize(lines, "Everyone else who scores", reward(table.participation(), installed));
+        addPrize(lines, lines.size() == 3 ? "Everyone else who scores" : "4th place and below",
+                reward(table.participation(), installed));
         return lines;
     }
 
