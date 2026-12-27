@@ -2,11 +2,14 @@ package com.betterevents;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceLocation;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -38,8 +41,12 @@ class EventsApiTest {
     private Controller controller = controller(config(100, REWARDS), 7);
 
     private static Config config(int communityGoal, Config.Table rewards) {
-        return new Config("shared", 30, 10, 90, 2, communityGoal, 15, "", Config.defaults().goals(),
-                Map.of("shared", rewards));
+        return config("shared", communityGoal, rewards);
+    }
+
+    private static Config config(String profile, int communityGoal, Config.Table rewards) {
+        return new Config(profile, 30, 10, 90, 2, communityGoal, 15, "", Config.defaults().goals(),
+                Map.of(profile, rewards));
     }
 
     private Controller controller(Config config, long seed) {
@@ -72,6 +79,45 @@ class EventsApiTest {
         JsonArray array = json.getAsJsonArray(key);
         array.forEach(row -> rows.add(text(row.getAsJsonObject(), "name") + "=" + text(row.getAsJsonObject(), value)));
         return rows;
+    }
+
+    private static List<JsonObject> objects(JsonObject json, String key) {
+        List<JsonObject> objects = new ArrayList<>();
+        json.getAsJsonArray(key).forEach(object -> objects.add(object.getAsJsonObject()));
+        return objects;
+    }
+
+    private static boolean registered(String kind, ResourceLocation id) {
+        return switch (kind) {
+            case "item" -> BuiltInRegistries.ITEM.containsKey(id);
+            case "entity" -> BuiltInRegistries.ENTITY_TYPE.containsKey(id);
+            case "potion" -> BuiltInRegistries.POTION.containsKey(id);
+            default -> false;
+        };
+    }
+
+    private static Config.Reward itemKinds(int count, String... extra) {
+        List<String> ids = new ArrayList<>(List.of(extra));
+        ids.addAll(List.of("diamond", "clock", "emerald", "egg", "cake", "kelp", "vine", "bone", "stick").subList(0, count)
+                .stream().map(name -> "minecraft:" + name).toList());
+        Map<String, Integer> items = new LinkedHashMap<>();
+        ids.forEach(id -> items.put(id, items.size() + 1));
+        return new Config.Reward(0, 0, items);
+    }
+
+    private static Config.Reward reward(JsonObject parts) {
+        Map<String, Integer> items = new LinkedHashMap<>();
+        objects(parts, "items").forEach(item -> items.put(text(item, "id"), item.get("count").getAsInt()));
+        return new Config.Reward(parts.has("coins") ? parts.get("coins").getAsLong() : 0,
+                parts.has("xp") ? parts.get("xp").getAsLong() : 0, items);
+    }
+
+    private static String idOfLength(int length) {
+        return "longmod:" + "a".repeat(length - "longmod:".length());
+    }
+
+    private String parts(Predicate<String> installed) {
+        return objects(EventsApi.snapshot(controller, ALEX, installed), "rewards").getFirst().get("parts").toString();
     }
 
     @AfterEach
@@ -206,6 +252,80 @@ class EventsApiTest {
     }
 
     @Test
+    void everyStepSaysWhatToDraw() {
+        Map<EventType, Set<String>> kinds = Map.of(EventType.SCAVENGER_HUNT, Set.of("item"),
+                EventType.PRECISION_CRAFT, Set.of("item", "potion"), EventType.VARIETY_MOB_BOUNTY, Set.of("entity"));
+        for (int seed = 0; seed < 40; seed++) {
+            controller = controller(config("atm10", 100, REWARDS), seed);
+            kinds.forEach((type, expected) -> {
+                Round round = start(type);
+                List<JsonObject> steps = objects(snapshot(ALEX), "steps");
+                assertEquals(round.targets(), steps.stream().map(step -> text(step, "id")).toList());
+                assertEquals(expected, Set.copyOf(steps.stream().map(step -> text(step, "kind")).toList()));
+                for (JsonObject step : steps) {
+                    ResourceLocation id = ResourceLocation.parse(text(step, "id"));
+                    assertTrue(!id.getNamespace().equals("minecraft") || registered(text(step, "kind"), id), step::toString);
+                    assertEquals(text(step, "id").equals(RoundContent.BREW_TARGET), text(step, "kind").equals("potion"));
+                }
+                controller.stop();
+            });
+        }
+    }
+
+    @Test
+    void aStepWithoutASendableIdKeepsItsNameAndState() {
+        String longest = idOfLength(128);
+        JsonObject sent = EventsApi.step(EventType.SCAVENGER_HUNT, longest, true);
+        assertEquals("item", text(sent, "kind"));
+        assertEquals(longest, text(sent, "id"));
+
+        for (String target : List.of(idOfLength(129), "longmod:Not An Id")) {
+            JsonObject step = EventsApi.step(EventType.SCAVENGER_HUNT, target, true);
+            assertEquals(Set.of("name", "done"), step.keySet());
+            assertEquals(Presentation.targetName(target), text(step, "name"));
+            assertTrue(step.get("done").getAsBoolean());
+        }
+    }
+
+    @Test
+    void theCommunityTotalMayPassItsGoal() {
+        controller = controller(config(20, REWARDS), 7);
+        assertFalse(snapshot(STEVE).has("community"));
+        Round round = start(EventType.FISHING_DERBY);
+        assertEquals("{\"points\":0,\"goal\":20}", snapshot(STEVE).get("community").toString());
+        round.fish(ALEX, "Alex", 0, 0, 0, 0, 0, true);
+        round.fish(ALEX, "Alex", 1, 0, 0, 0, 0, true);
+        controller.reload(config(0, REWARDS));
+        assertEquals("{\"points\":30,\"goal\":20}", snapshot(STEVE).get("community").toString());
+
+        controller.stop();
+        assertFalse(snapshot(STEVE).has("community"));
+        start(EventType.FISHING_DERBY);
+        assertFalse(snapshot(STEVE).has("community"));
+    }
+
+    @Test
+    void scorersAreOnlyThePlayersWithPoints() {
+        Round quiz = start(EventType.WORD_SCRAMBLE);
+        quiz.answer(STEVE, "Steve", "no idea");
+        assertEquals(0, snapshot(STEVE).get("scorers").getAsInt());
+        quiz.answer(ALEX, "Alex", quiz.solution());
+        assertEquals(1, snapshot(STEVE).get("scorers").getAsInt());
+        controller.stop();
+        assertFalse(snapshot(STEVE).has("scorers"));
+
+        Round fishing = start(EventType.FISHING_DERBY);
+        for (int player = 1; player <= 7; player++) {
+            fishing.fish(new UUID(0, player), "Player" + player, 0, 0, 0, 0, 0, false);
+        }
+        JsonObject json = snapshot(ALEX);
+        assertEquals(7, json.get("scorers").getAsInt());
+        assertEquals(5, json.getAsJsonArray("top").size());
+        assertFalse(json.toString().contains("Player6"));
+        assertFalse(json.toString().contains(STEVE.toString()));
+    }
+
+    @Test
     void pointsEventCountsTowardsItsGoal() {
         Round round = start(EventType.FISHING_DERBY);
         round.fish(ALEX, "Alex", 0, 0, 0, 0, 0, true);
@@ -247,6 +367,58 @@ class EventsApiTest {
         Config.Reward missing = new Config.Reward(0, 0, Map.of("missing:item", 1));
         controller = controller(config(100, new Config.Table(REWARDS.quiz(), missing, Config.Reward.NONE, missing)), 7);
         assertEquals(List.of("Word Scramble and Trivia=150 coins, 100 XP, 1x Clock"), rows(snapshot(ALEX), "rewards", "value"));
+    }
+
+    @Test
+    void rewardPartsHoldOnlyWhatCanBePaid() {
+        String clock = "\"items\":[{\"id\":\"minecraft:clock\",\"count\":1}]}";
+        assertEquals("{\"coins\":150,\"xp\":100," + clock, parts(EVERY_MOD));
+        assertEquals("{\"coins\":150," + clock, parts("simpleeconomy"::equals));
+        assertEquals("{\"xp\":100," + clock, parts("betterleveling"::equals));
+        assertEquals("{" + clock, parts(NO_MOD));
+
+        Config.Reward missing = new Config.Reward(5, 0, Map.of("missing:item", 1));
+        controller = controller(config(0, new Config.Table(missing, missing, missing, missing)), 7);
+        assertEquals("{\"coins\":5,\"items\":[]}", parts(EVERY_MOD));
+    }
+
+    @Test
+    void rewardPartsAgreeWithTheText() {
+        List<Predicate<String>> servers = List.of(EVERY_MOD, NO_MOD, "simpleeconomy"::equals, "betterleveling"::equals);
+        for (EventType type : List.of(EventType.TRIVIA, EventType.SCAVENGER_HUNT)) {
+            for (Predicate<String> installed : servers) {
+                List<JsonObject> rows = objects(EventsApi.snapshot(controller, ALEX, installed), "rewards");
+                start(type);
+                rows.addAll(objects(EventsApi.snapshot(controller, ALEX, installed), "rewards"));
+                controller.stop();
+                assertEquals(type.flash() ? 6 : 7, rows.size());
+                for (JsonObject row : rows) {
+                    assertEquals(text(row, "value"), EventText.amounts(reward(row.getAsJsonObject("parts"))));
+                }
+            }
+        }
+    }
+
+    @Test
+    void aLongRewardIsNeverSentByHalf() {
+        controller = controller(config(0, new Config.Table(itemKinds(8), itemKinds(9), itemKinds(8, "missing:item"),
+                Config.Reward.NONE)), 7);
+        List<JsonObject> rows = objects(snapshot(ALEX), "rewards");
+
+        assertEquals(itemKinds(8), reward(rows.get(0).getAsJsonObject("parts")));
+        assertFalse(rows.get(1).has("parts"));
+        assertEquals(9, text(rows.get(1), "value").split(", ").length);
+        assertEquals(8, reward(rows.get(2).getAsJsonObject("parts")).items().size());
+    }
+
+    @Test
+    void oneUnsendableIdDropsAllParts() {
+        String longest = idOfLength(128);
+        assertEquals("{\"coins\":5,\"items\":[{\"id\":\"" + longest + "\",\"count\":2}]}",
+                EventsApi.parts(new Config.Reward(5, 0, Map.of(longest, 2))).toString());
+        for (String id : List.of(idOfLength(129), "longmod:Not An Id")) {
+            assertNull(EventsApi.parts(new Config.Reward(5, 10, Map.of("minecraft:clock", 1, id, 2))), id);
+        }
     }
 
     @Test

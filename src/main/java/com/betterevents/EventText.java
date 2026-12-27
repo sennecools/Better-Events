@@ -1,8 +1,10 @@
 package com.betterevents;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.Predicate;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -82,16 +84,28 @@ final class EventText {
     }
 
     static String reward(Config.Reward reward, Predicate<String> installed) {
+        return amounts(payable(reward, installed));
+    }
+
+    /** Only what Rewards can pay is promised: coins and XP need their mod, items must be registered. */
+    static Config.Reward payable(Config.Reward reward, Predicate<String> installed) {
+        Map<String, Integer> items = new LinkedHashMap<>(reward.items());
+        items.keySet().removeIf(id -> BuiltInRegistries.ITEM.getOptional(ResourceLocation.parse(id)).isEmpty());
+        return new Config.Reward(installed.test("simpleeconomy") ? reward.coins() : 0,
+                installed.test("betterleveling") ? reward.xp() : 0, items);
+    }
+
+    /** The words for a reward that {@link #payable} returned. */
+    static String amounts(Config.Reward payable) {
         List<String> parts = new ArrayList<>();
-        // Only what Rewards can pay is promised: coins and XP need their mod, items must be registered.
-        if (reward.coins() > 0 && installed.test("simpleeconomy")) {
-            parts.add(counted(reward.coins(), "coin"));
+        if (payable.coins() > 0) {
+            parts.add(counted(payable.coins(), "coin"));
         }
-        if (reward.xp() > 0 && installed.test("betterleveling")) {
-            parts.add(String.format(Locale.ROOT, "%,d XP", reward.xp()));
+        if (payable.xp() > 0) {
+            parts.add(String.format(Locale.ROOT, "%,d XP", payable.xp()));
         }
-        reward.items().forEach((id, count) -> BuiltInRegistries.ITEM.getOptional(ResourceLocation.parse(id))
-                .ifPresent(item -> parts.add(count + "x " + item.getDescription().getString())));
+        payable.items().forEach((id, count) -> parts.add(count + "x "
+                + BuiltInRegistries.ITEM.get(ResourceLocation.parse(id)).getDescription().getString()));
         return String.join(", ", parts);
     }
 

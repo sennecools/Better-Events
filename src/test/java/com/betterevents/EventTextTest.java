@@ -218,6 +218,24 @@ class EventTextTest {
     }
 
     @Test
+    void payableKeepsOnlyWhatIsPaidInOrder() {
+        Map<String, Integer> items = new LinkedHashMap<>();
+        items.put("minecraft:golden_carrot", 8);
+        items.put("missingmod:nugget", 3);
+        items.put("minecraft:diamond", 1);
+        Reward reward = new Reward(1_500, 100, items);
+        Map<String, Integer> registered = Map.of("minecraft:golden_carrot", 8, "minecraft:diamond", 1);
+
+        Reward all = EventText.payable(reward, mod -> true);
+        assertEquals(new Reward(1_500, 100, registered), all);
+        assertEquals(List.of("minecraft:golden_carrot", "minecraft:diamond"), List.copyOf(all.items().keySet()));
+        assertEquals(new Reward(1_500, 0, registered), EventText.payable(reward, "simpleeconomy"::equals));
+        assertEquals(new Reward(0, 100, registered), EventText.payable(reward, "betterleveling"::equals));
+        assertEquals(new Reward(0, 0, registered), EventText.payable(reward, mod -> false));
+        assertEquals(Reward.NONE, EventText.payable(new Reward(50, 50, Map.of("missingmod:nugget", 1)), mod -> false));
+    }
+
+    @Test
     void emptyRewardsPromiseNothing() {
         assertEquals("", EventText.reward(Reward.NONE, mod -> true));
         assertEquals("", EventText.reward(new Reward(50, 50, Map.of("missingmod:nugget", 1)), mod -> false));

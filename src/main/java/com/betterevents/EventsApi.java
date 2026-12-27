@@ -2,18 +2,22 @@ package com.betterevents;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.fml.ModList;
 
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.Predicate;
 
 /** The Events tab of Better-UI, which finds these methods by reflection. Server thread only. */
 public final class EventsApi {
     private static final int TOP_SIZE = 5;
+    private static final int MAX_ITEM_KINDS = 8;
+    private static final int MAX_ID_LENGTH = 128;
 
     private EventsApi() {
     }
@@ -49,7 +53,7 @@ public final class EventsApi {
         json.add("types", types(controller, round == null));
         if (last != null) {
             json.addProperty("lastTitle", Presentation.displayName(last.type()));
-            json.add("lastTop", top(last));
+            json.add("lastTop", top(last.standings()));
         }
         return json;
     }
@@ -86,7 +90,15 @@ public final class EventsApi {
         if (rank > 0) {
             json.addProperty("rank", rank);
         }
-        json.add("top", top(round));
+        List<Round.Entry> standings = round.standings();
+        json.add("top", top(standings));
+        json.addProperty("scorers", standings.size());
+        if (config.communityGoal() > 0) {
+            JsonObject community = new JsonObject();
+            community.addProperty("points", round.total());
+            community.addProperty("goal", config.communityGoal());
+            json.add("community", community);
+        }
         json.addProperty("goal", round.goal());
         json.addProperty("progress", round.progress(player));
         json.addProperty("goalUnit", EventText.goalUnit(type));
@@ -122,17 +134,39 @@ public final class EventsApi {
     private static JsonArray steps(Round round, UUID player) {
         JsonArray steps = new JsonArray();
         for (String target : round.targets()) {
-            JsonObject step = new JsonObject();
-            step.addProperty("name", Presentation.targetName(target));
-            step.addProperty("done", round.done(player, target));
-            steps.add(step);
+            steps.add(step(round.type(), target, round.done(player, target)));
         }
         return steps;
     }
 
-    private static JsonArray top(Round round) {
+    static JsonObject step(EventType type, String target, boolean done) {
+        JsonObject step = new JsonObject();
+        step.addProperty("name", Presentation.targetName(target));
+        step.addProperty("done", done);
+        String id = sentId(target);
+        if (id != null) {
+            step.addProperty("kind", kind(type, target));
+            step.addProperty("id", id);
+        }
+        return step;
+    }
+
+    /** The full namespace:path, or null when it is malformed or too long to send. */
+    private static String sentId(String id) {
+        ResourceLocation parsed = ResourceLocation.tryParse(id);
+        return parsed == null || parsed.toString().length() > MAX_ID_LENGTH ? null : parsed.toString();
+    }
+
+    private static String kind(EventType type, String target) {
+        if (target.equals(RoundContent.BREW_TARGET)) {
+            return "potion";
+        }
+        return type == EventType.VARIETY_MOB_BOUNTY ? "entity" : "item";
+    }
+
+    private static JsonArray top(List<Round.Entry> standings) {
         JsonArray top = new JsonArray();
-        round.standings().stream().limit(TOP_SIZE)
+        standings.stream().limit(TOP_SIZE)
                 .forEach(entry -> top.add(row(entry.name(), Integer.toString(entry.points()))));
         return top;
     }
@@ -157,10 +191,44 @@ public final class EventsApi {
     }
 
     private static void addReward(JsonArray rewards, String name, Config.Reward reward, Predicate<String> installed) {
-        String value = EventText.reward(reward, installed);
-        if (!value.isEmpty()) {
-            rewards.add(row(name, value));
+        Config.Reward payable = EventText.payable(reward, installed);
+        String value = EventText.amounts(payable);
+        if (value.isEmpty()) {
+            return;
         }
+        JsonObject row = row(name, value);
+        JsonObject parts = parts(payable);
+        if (parts != null) {
+            row.add("parts", parts);
+        }
+        rewards.add(row);
+    }
+
+    /** The amounts of a payable reward, or null when they cannot all be sent. */
+    static JsonObject parts(Config.Reward payable) {
+        if (payable.items().size() > MAX_ITEM_KINDS) {
+            return null;
+        }
+        JsonObject parts = new JsonObject();
+        if (payable.coins() > 0) {
+            parts.addProperty("coins", payable.coins());
+        }
+        if (payable.xp() > 0) {
+            parts.addProperty("xp", payable.xp());
+        }
+        JsonArray items = new JsonArray();
+        for (Map.Entry<String, Integer> entry : payable.items().entrySet()) {
+            String id = sentId(entry.getKey());
+            if (id == null) {
+                return null;
+            }
+            JsonObject item = new JsonObject();
+            item.addProperty("id", id);
+            item.addProperty("count", entry.getValue());
+            items.add(item);
+        }
+        parts.add("items", items);
+        return parts;
     }
 
     private static JsonArray types(Controller controller, boolean explained) {
