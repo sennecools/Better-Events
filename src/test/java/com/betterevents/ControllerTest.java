@@ -8,6 +8,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.phys.Vec2;
 import net.minecraft.world.phys.Vec3;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -18,11 +19,16 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -36,8 +42,10 @@ class ControllerTest {
     private static final long MINUTE = 60_000;
     private static final int INTERVAL = 30;
     private static final int EVENT = 10;
-    private static final int FLASH = 2;
+    private static final int QUIZ_SECONDS = 90;
+    private static final long QUIZ = QUIZ_SECONDS * 1_000;
     private static final UUID ALEX = new UUID(0, 1);
+    private static final UUID STEVE = new UUID(0, 2);
 
     private final FakeHost host = new FakeHost();
     private final CommandDispatcher<CommandSourceStack> dispatcher = new CommandDispatcher<>();
@@ -46,12 +54,38 @@ class ControllerTest {
     private Controller controller;
 
     private static Config config(String profile, int interval, int goal) {
-        return new Config(profile, interval, EVENT, FLASH, 2, goal, 15, "", Config.defaults().rewards());
+        return new Config(profile, interval, EVENT, QUIZ_SECONDS, 2, goal, 15, "",
+                Config.defaults().goals(), Config.defaults().rewards());
     }
 
     private static CommandSourceStack console(int permissionLevel) {
         return new CommandSourceStack(CommandSource.NULL, Vec3.ZERO, Vec2.ZERO, null, permissionLevel, "test",
                 Component.literal("test"), null, null);
+    }
+
+    private static CommandSourceStack recorder(List<String> lines) {
+        CommandSource source = new CommandSource() {
+            @Override
+            public void sendSystemMessage(Component message) {
+                lines.add(message.getString());
+            }
+
+            @Override
+            public boolean acceptsSuccess() {
+                return true;
+            }
+
+            @Override
+            public boolean acceptsFailure() {
+                return true;
+            }
+
+            @Override
+            public boolean shouldInformAdmins() {
+                return false;
+            }
+        };
+        return new CommandSourceStack(source, Vec3.ZERO, Vec2.ZERO, null, 2, "test", Component.literal("test"), null, null);
     }
 
     private static EventType playable(boolean flash) {
@@ -63,7 +97,12 @@ class ControllerTest {
     @BeforeEach
     void create() {
         controller = new Controller(null, config("shared", INTERVAL, 100), host, new Random(7));
-        EventCommands.register(dispatcher, () -> controller, folder.resolve("betterevents.json"));
+        EventCommands.register(dispatcher, () -> controller, folder);
+    }
+
+    @AfterEach
+    void clearTheSharedFilter() {
+        BetterEvents.publishChatFilter(AnswerFilter.NONE);
     }
 
     private void advance(long millis) {
@@ -73,6 +112,16 @@ class ControllerTest {
 
     private int run(String command) throws CommandSyntaxException {
         return dispatcher.execute(command, console(2));
+    }
+
+    private String output(String command) throws CommandSyntaxException {
+        List<String> lines = new ArrayList<>();
+        dispatcher.execute(command, recorder(lines));
+        return String.join("\n", lines);
+    }
+
+    private Controller.Submission answer(UUID player, String text) {
+        return controller.answer(null, player, "Player " + player, text);
     }
 
     @Test
@@ -184,20 +233,23 @@ class ControllerTest {
     }
 
     @Test
-    void flashEventsUseTheirOwnDuration() {
-        controller.start(playable(true));
-        assertEquals(FLASH * MINUTE, controller.current().endMillis() - controller.current().startMillis());
-        controller.stop();
-
-        controller.start(playable(false));
-        assertEquals(EVENT * MINUTE, controller.current().endMillis() - controller.current().startMillis());
+    void quizzesLastSecondsAndOtherEventsMinutes() {
+        for (EventType type : EventType.values()) {
+            if (type.allowed("shared")) {
+                controller.start(type);
+                Round round = controller.current();
+                assertEquals(type.flash() ? QUIZ : EVENT * MINUTE, round.endMillis() - round.startMillis(), type.id());
+                controller.stop();
+            }
+        }
     }
 
     @Test
     void paysOnceWhenTimeRunsOut() {
         controller.start(playable(true));
-        advance(MINUTE);
-        advance(MINUTE);
+        advance(QUIZ - 1);
+        assertEquals(List.of("start", "tick"), host.calls);
+        advance(1);
         advance(MINUTE);
 
         assertFalse(controller.stop());
@@ -220,7 +272,34 @@ class ControllerTest {
         controller.close();
         controller.close();
 
+        assertNull(controller.current());
         assertEquals(List.of("start", "pay", "clear", "clear"), host.calls);
+    }
+
+    @Test
+    void shutdownPaysByTheRulesTheEventStartedWith() {
+        Config started = controller.config();
+        controller.start(EventType.SCAVENGER_HUNT);
+        Round round = controller.current();
+        controller.award(null, current -> current.submit(ALEX, "Alex", current.targets().getFirst()));
+        controller.reload(config("shared", 60, 5));
+        controller.close();
+
+        assertSame(round, host.paidRound);
+        assertSame(started, host.paidWith);
+        assertTrue(host.paidRound.score(ALEX) > 0);
+    }
+
+    @Test
+    void shutdownStopsHidingChatEvenWhenThePayoutFails() {
+        host.payFails = true;
+        controller.start(EventType.WORD_SCRAMBLE);
+        String word = controller.current().solution();
+        assertTrue(BetterEvents.hideChat(word));
+
+        controller.close();
+        assertFalse(BetterEvents.hideChat(word));
+        assertEquals(List.of("start", "pay", "clear"), host.calls);
     }
 
     @Test
@@ -260,55 +339,179 @@ class ControllerTest {
             throw new AssertionError("fake players never score");
         });
         host.real = true;
-        host.now += FLASH * MINUTE;
+        host.now += QUIZ;
         controller.award(null, round -> {
             throw new AssertionError("time is up");
         });
     }
 
     @Test
-    void reloadKeepsTheRunningEventUnchanged() {
-        controller.start(playable(false));
-        controller.reload(config("shared", 60, 5));
-        assertEquals(100, controller.config().communityGoal());
-        controller.stop();
+    void everyRightAnswerScoresTheSameOnce() {
+        controller.start(EventType.WORD_SCRAMBLE);
+        String word = controller.current().solution();
 
-        assertEquals(100, host.paidWith.communityGoal());
-        assertEquals(5, controller.config().communityGoal());
-        assertEquals(host.now + 60 * MINUTE, controller.nextStart());
+        assertEquals(Controller.Submission.WRONG, answer(ALEX, "no idea"));
+        assertEquals(List.of(), host.feedback);
+        assertEquals(Controller.Submission.RIGHT, answer(ALEX, word));
+        assertEquals(Controller.Submission.ALREADY, answer(ALEX, word));
+        assertEquals(Controller.Submission.RIGHT, answer(STEVE, word.toUpperCase(Locale.ROOT)));
+
+        int points = controller.current().score(ALEX);
+        assertTrue(points > 0);
+        assertEquals(points, controller.current().score(STEVE));
+        assertEquals(List.of(points, points), host.feedback);
     }
 
     @Test
-    void statusShowsTheLastResultUntilTheNextEvent() {
-        assertEquals(List.of("No event is running. Next attempt in 30:00."), EventCommands.status(controller, null));
+    void answersAreClosedOutsideARunningQuiz() {
+        assertEquals(Controller.Submission.CLOSED, answer(ALEX, "creeper"));
+        controller.start(EventType.SCAVENGER_HUNT);
+        assertEquals(Controller.Submission.CLOSED, answer(ALEX, "creeper"));
+        controller.stop();
+
+        controller.start(EventType.WORD_SCRAMBLE);
+        Round round = controller.current();
+        host.real = false;
+        assertEquals(Controller.Submission.CLOSED, answer(ALEX, round.solution()));
+        host.real = true;
+        host.now = round.endMillis();
+        assertEquals(Controller.Submission.CLOSED, answer(ALEX, round.solution()));
+        assertEquals(0, round.score(ALEX));
+        assertNull(round.lastAttempt(ALEX));
+        assertEquals(List.of(), host.feedback);
+    }
+
+    @Test
+    void hidesTheAnswerFromTheStartMessageUntilTheEventIsSettled() {
+        List<Boolean> hiddenAtStart = new ArrayList<>();
+        host.onStart = () -> hiddenAtStart.add(BetterEvents.hideChat(controller.current().solution()));
+        controller.start(EventType.WORD_SCRAMBLE);
+        Round round = controller.current();
+        assertEquals(List.of(true), hiddenAtStart);
+        assertTrue(BetterEvents.hideChat("Is it " + round.solution() + "?"));
+        assertTrue(CompletableFuture.supplyAsync(() -> BetterEvents.hideChat(round.solution())).join());
+        assertFalse(BetterEvents.hideChat("good morning"));
+        assertFalse(BetterEvents.hideChat(null));
+
+        host.now = round.endMillis();
+        assertTrue(BetterEvents.hideChat(round.solution()));
+        controller.tick();
+        assertFalse(BetterEvents.hideChat(round.solution()));
+    }
+
+    @Test
+    void hidesNothingDuringOtherEvents() {
+        controller.start(EventType.SCAVENGER_HUNT);
+
+        assertFalse(BetterEvents.hideChat(controller.current().targets().getFirst()));
+        assertFalse(BetterEvents.hideChat("creeper"));
+    }
+
+    @Test
+    void everyLoginReachesTheHostSoWaitingRewardsAreDelivered() {
+        controller.joined(null);
+        controller.start(playable(false));
+        controller.joined(null);
+        controller.stop();
+        controller.joined(null);
+
+        assertEquals(List.of("join", "start", "join", "pay", "finish", "join"), host.calls);
+    }
+
+    @Test
+    void fakePlayersNeverJoin() {
+        host.real = false;
+        controller.joined(null);
+
+        assertEquals(List.of(), host.calls);
+    }
+
+    @Test
+    void aFailedDeliveryDoesNotBreakTheLogin() {
+        host.joinFails = true;
+
+        assertDoesNotThrow(() -> controller.joined(null));
+        assertEquals(List.of("join"), host.calls);
+    }
+
+    @Test
+    void reloadKeepsTheRunningEventUnchanged() {
+        EventType type = EventType.FISHING_DERBY;
+        Config started = controller.config();
+        Map<String, Integer> goals = new HashMap<>(started.goals());
+        goals.put(type.id(), 7);
+        Config replacement = new Config("atm10", 60, 5, 30, 2, 5, 15, "", goals, started.rewards());
+        controller.start(type);
+        Round round = controller.current();
+        long begin = host.now;
+
+        controller.reload(replacement);
+        assertSame(started, controller.activeConfig());
+        assertSame(started, controller.config());
+        assertEquals(started.pointsGoal(type), round.goal());
+        advance(EVENT * MINUTE - 1);
+        assertSame(round, controller.current());
+        advance(1);
+
+        assertNull(controller.current());
+        assertSame(started, host.paidWith);
+        assertSame(started, host.finishedWith);
+        assertSame(replacement, controller.activeConfig());
+        assertSame(replacement, controller.config());
+        assertEquals(begin + 60 * MINUTE, controller.nextStart());
+
+        controller.start(type);
+        assertEquals(7, controller.current().goal());
+        assertEquals(5 * MINUTE, controller.current().endMillis() - controller.current().startMillis());
+        controller.stop();
+        assertSame(replacement, host.paidWith);
+    }
+
+    @Test
+    void statusShowsTheLastResultUntilTheNextEvent() throws CommandSyntaxException {
+        assertTrue(output("event status").contains("30:00"));
 
         controller.start(EventType.SCAVENGER_HUNT);
-        Round round = controller.current();
         controller.award(null, current -> current.submit(ALEX, "Alex", current.targets().getFirst()));
-        int score = round.score(ALEX);
-        assertTrue(score > 0);
-        String ranked = "  1. Alex: " + Presentation.points(score);
-        List<String> running = EventCommands.status(controller, ALEX);
-        assertEquals("Scavenger Hunt, 10:00 left", running.getFirst());
-        assertTrue(running.contains(Presentation.instructions(round)));
-        assertTrue(running.contains("Community goal: " + round.total() + "/100"));
-        assertEquals(ranked, running.getLast());
+        String running = output("event status");
+        assertTrue(running.contains("Scavenger Hunt"), running);
+        assertTrue(running.contains("10:00"), running);
+        assertTrue(running.contains("Alex"), running);
+        assertEquals(running, output("event"));
 
         controller.stop();
-        List<String> ended = EventCommands.status(controller, ALEX);
-        assertEquals("Last event: Scavenger Hunt, champion Alex.", ended.get(1));
-        assertEquals(ranked, ended.get(2));
+        String ended = output("event status");
+        assertTrue(ended.contains("Scavenger Hunt"), ended);
+        assertTrue(ended.contains("Alex"), ended);
 
         controller.start(EventType.TRIVIA);
-        assertTrue(EventCommands.status(controller, ALEX).stream().noneMatch(line -> line.contains("champion")));
+        assertFalse(output("event status").contains("Alex"));
     }
 
     @Test
-    void statusHidesADisabledCommunityGoal() {
+    void statusNeverShowsTheSolution() throws CommandSyntaxException {
+        controller.start(EventType.WORD_SCRAMBLE);
+        String word = controller.current().solution().toLowerCase(Locale.ROOT);
+        answer(ALEX, word);
+        String running = output("event status");
+        controller.stop();
+        String ended = output("event status");
+
+        for (String shown : List.of(running, ended)) {
+            assertTrue(shown.contains("Word Scramble"), shown);
+            assertFalse(shown.toLowerCase(Locale.ROOT).contains(word), shown);
+        }
+    }
+
+    @Test
+    void statusHidesADisabledCommunityGoal() throws CommandSyntaxException {
+        controller.start(playable(false));
+        assertTrue(output("event status").contains("Community goal"));
+        controller.stop();
+
         controller.reload(config("shared", INTERVAL, 0));
         controller.start(playable(false));
-
-        assertTrue(EventCommands.status(controller, null).stream().noneMatch(line -> line.contains("goal")));
+        assertFalse(output("event status").contains("Community goal"));
     }
 
     @Test
@@ -359,13 +562,22 @@ class ControllerTest {
 
     @Test
     void reloadCommandKeepsTheOldConfigWhenTheFileIsBroken() throws IOException, CommandSyntaxException {
-        Path file = folder.resolve("betterevents.json");
+        Path file = folder.resolve("betterevents-settings.json");
         Files.writeString(file, "{ broken");
         assertEquals(0, run("event reload"));
         assertEquals(100, controller.config().communityGoal());
 
         Files.writeString(file, "{\"communityGoal\": 42}");
         assertEquals(1, run("event reload"));
+        assertEquals(42, controller.config().communityGoal());
+    }
+
+    @Test
+    void reloadCommandNamesTheFileItReads() throws IOException, CommandSyntaxException {
+        Files.writeString(folder.resolve("betterevents-settings.json"), "{\"communityGoal\": 42}");
+        Files.writeString(folder.resolve("betterevents.json"), "{\"communityGoal\": 7}");
+
+        assertTrue(output("event reload").contains("betterevents-settings.json"));
         assertEquals(42, controller.config().communityGoal());
     }
 
@@ -377,10 +589,15 @@ class ControllerTest {
         private int players = 2;
         private boolean real = true;
         private boolean payFails;
+        private boolean joinFails;
         private Set<EventType> available = EnumSet.allOf(EventType.class);
+        private Runnable onStart = () -> {
+        };
         private Runnable onPay = () -> {
         };
+        private Round paidRound;
         private Config paidWith;
+        private Config finishedWith;
 
         @Override
         public long now() {
@@ -408,8 +625,17 @@ class ControllerTest {
         }
 
         @Override
+        public void joined(ServerPlayer player) {
+            calls.add("join");
+            if (joinFails) {
+                throw new IllegalStateException("delivery failed on purpose");
+            }
+        }
+
+        @Override
         public void started(Round round, Config config) {
             calls.add("start");
+            onStart.run();
         }
 
         @Override
@@ -425,6 +651,7 @@ class ControllerTest {
         @Override
         public void pay(Round round, Config config) {
             calls.add("pay");
+            paidRound = round;
             paidWith = config;
             onPay.run();
             if (payFails) {
@@ -435,6 +662,7 @@ class ControllerTest {
         @Override
         public void finished(Round round, Config config) {
             calls.add("finish");
+            finishedWith = config;
         }
 
         @Override

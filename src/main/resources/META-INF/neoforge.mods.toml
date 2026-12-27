@@ -11,6 +11,9 @@ authors = "${mod_authors}"
 displayURL = "https://github.com/sennecools/Better-Events"
 description = '''${mod_description}'''
 
+[[mixins]]
+config = "${mod_id}.mixins.json"
+
 [[dependencies.${mod_id}]]
 modId = "neoforge"
 type = "required"
@@ -23,4 +26,11 @@ modId = "minecraft"
 type = "required"
 versionRange = "${minecraft_version_range}"
 ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.${mod_id}]]
+modId = "advancedperipherals"
+type = "optional"
+versionRange = "[0,)"
+ordering = "BEFORE"
 side = "BOTH"

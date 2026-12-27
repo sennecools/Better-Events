@@ -1,11 +1,9 @@
 package com.betterevents;
 
-import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
-import java.util.Set;
 import java.util.random.RandomGenerator;
 
 final class RoundContent {
@@ -32,9 +30,11 @@ final class RoundContent {
             "minecraft:ender_chest",
             "minecraft:hopper");
 
-    static final List<String> BOUNTIES = List.of(
-            "minecraft:zombie", "minecraft:skeleton", "minecraft:creeper", "minecraft:spider", "minecraft:enderman",
-            "minecraft:witch", "minecraft:drowned", "minecraft:slime", "minecraft:blaze", "minecraft:magma_cube");
+    static final List<String> COMMON_MOBS = List.of(
+            "minecraft:zombie", "minecraft:skeleton", "minecraft:creeper", "minecraft:spider", "minecraft:enderman", "minecraft:drowned");
+
+    static final List<String> RARE_MOBS = List.of(
+            "minecraft:witch", "minecraft:slime", "minecraft:blaze", "minecraft:magma_cube");
 
     static final List<String> CATCH_TYPES = List.of(
             "water", "normal", "grass", "flying", "bug", "poison", "fire", "ground", "rock", "electric", "psychic");
@@ -84,10 +84,7 @@ final class RoundContent {
     private RoundContent() {
     }
 
-    record Question(String text, Set<String> answers) {
-        boolean accepts(String attempt) {
-            return answers.contains(normalize(attempt));
-        }
+    record Question(String text, List<String> answers) {
     }
 
     static List<Question> questions(String profile) {
@@ -105,7 +102,7 @@ final class RoundContent {
             Collections.rotate(letters, 1);
         }
         String scrambled = String.join("", letters).toUpperCase(Locale.ROOT);
-        return new Question("Unscramble this word: " + scrambled, Set.of(word));
+        return new Question("Unscramble " + scrambled, List.of(word));
     }
 
     static List<String> hunt(RandomGenerator rng) {
@@ -118,17 +115,14 @@ final class RoundContent {
         return List.copyOf(targets);
     }
 
-    static <T> T pickOne(List<T> pool, RandomGenerator rng) {
-        return pool.get(rng.nextInt(pool.size()));
+    static List<String> bounties(RandomGenerator rng) {
+        List<String> targets = new ArrayList<>(pick(COMMON_MOBS, 3, rng));
+        targets.add(pickOne(RARE_MOBS, rng));
+        return List.copyOf(targets);
     }
 
-    static String normalize(String text) {
-        return Normalizer.normalize(text, Normalizer.Form.NFD)
-                .replaceAll("\\p{M}+", "")
-                .toLowerCase(Locale.ROOT)
-                .replaceAll("[^\\p{L}\\p{N}]+", " ")
-                .strip()
-                .replaceFirst("^(the|an|a) ", "");
+    static <T> T pickOne(List<T> pool, RandomGenerator rng) {
+        return pool.get(rng.nextInt(pool.size()));
     }
 
     private static <T> List<T> pick(List<T> pool, int count, RandomGenerator rng) {
@@ -148,6 +142,6 @@ final class RoundContent {
     }
 
     private static Question question(String text, String... answers) {
-        return new Question(text, Set.of(answers));
+        return new Question(text, List.of(answers));
     }
 }

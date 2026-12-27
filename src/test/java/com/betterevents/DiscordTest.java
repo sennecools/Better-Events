@@ -2,6 +2,7 @@ package com.betterevents;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.google.gson.JsonObject;
@@ -11,6 +12,7 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.Locale;
 import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -38,6 +40,28 @@ class DiscordTest {
         assertEquals("Apricorn Harvest started", embed.get("title").getAsString());
         assertEquals("<t:120:R>", field(embed, 0));
         assertEquals("1970-01-01T00:01:00Z", embed.get("timestamp").getAsString());
+    }
+
+    @Test
+    void neitherPayloadHoldsTheWord() {
+        for (int seed = 0; seed < 50; seed++) {
+            Round round = new Round(EventType.WORD_SCRAMBLE, PROFILE, 60_000, 120_000, new Random(seed));
+            String start = Discord.startPayload(round).toString();
+            assertEquals(Round.Verdict.RIGHT, round.answer(new UUID(0, 1), "Alex", round.solution()));
+            String payloads = start + Discord.podiumPayload(round, 50, Instant.EPOCH);
+            assertFalse(payloads.toLowerCase(Locale.ROOT).contains(round.solution().toLowerCase(Locale.ROOT)), payloads);
+        }
+    }
+
+    @Test
+    void quizStartDoesNotAskForAnswersInDiscord() {
+        for (EventType type : new EventType[] {EventType.WORD_SCRAMBLE, EventType.TRIVIA}) {
+            Round round = new Round(type, PROFILE, 60_000, 120_000, new Random(1));
+            String description = embed(Discord.startPayload(round)).get("description").getAsString();
+            assertFalse(description.contains(EventText.how(type)));
+            assertTrue(description.endsWith(
+                "\nJoin the server to take part. Everyone who gets it right wins the same reward."));
+        }
     }
 
     @Test

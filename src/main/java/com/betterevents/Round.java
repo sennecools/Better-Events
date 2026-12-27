@@ -12,13 +12,10 @@ import java.util.UUID;
 import java.util.random.RandomGenerator;
 
 public final class Round {
-    private static final int[] QUIZ_POINTS = {10, 6, 3};
-    private static final int[] SPEED_BONUS = {5, 3, 1};
+    private static final int QUIZ_POINTS = 10;
     private static final int COMPLETION_POINTS = 10;
     private static final int FISH_POINTS = 5;
     private static final int TREASURE_BONUS = 10;
-    private static final int KILL_POINTS = 1;
-    private static final int BOUNTY_MULTIPLIER = 3;
     private static final int CATCH_POINTS = 10;
     private static final int HIGH_IV_TOTAL = 150;
     private static final int HIGH_IV_BONUS = 5;
@@ -28,19 +25,25 @@ public final class Round {
     private static final int HARVEST_POINTS = 1;
     private static final double MIN_MOVE = 0.05;
     private static final double MIN_TURN_DEGREES = 0.5;
-    private static final Set<String> NON_MOBS = Set.of("minecraft:player", "minecraft:armor_stand");
 
     private final EventType type;
     private final long startMillis;
     private final long endMillis;
     private final String prompt;
     private final List<String> targets;
+    private final int goal;
     private final RoundContent.Question question;
+    private final AnswerFilter filter;
     private final Map<UUID, Tally> tallies = new HashMap<>();
-    private final Map<String, Integer> completions = new HashMap<>();
+    private final Map<UUID, Attempt> attempts = new HashMap<>();
     private long scoreSequence;
 
     public record Entry(UUID id, String name, int points) {
+    }
+
+    enum Verdict { RIGHT, ALREADY, WRONG }
+
+    record Attempt(Verdict verdict, int count) {
     }
 
     private record Cast(double x, double y, double z, float yaw, float pitch) {
@@ -63,8 +66,15 @@ public final class Round {
     }
 
     public Round(EventType type, String profile, long startMillis, long endMillis, RandomGenerator rng) {
+        this(type, profile, startMillis, endMillis, rng, Config.defaults().pointsGoal(type));
+    }
+
+    public Round(EventType type, String profile, long startMillis, long endMillis, RandomGenerator rng, int pointsGoal) {
         if (endMillis <= startMillis) {
             throw new IllegalArgumentException("Round must end after it starts");
+        }
+        if (pointsGoal < 1) {
+            throw new IllegalArgumentException("Points goal must be at least 1");
         }
         this.type = type;
         this.startMillis = startMillis;
@@ -74,22 +84,31 @@ public final class Round {
             case WORD_SCRAMBLE -> RoundContent.scramble(RoundContent.pickOne(RoundContent.words(profile), rng), rng);
             default -> null;
         };
+        this.filter = question == null ? AnswerFilter.NONE
+                : new AnswerFilter(question.answers(), type == EventType.WORD_SCRAMBLE);
         this.targets = switch (type) {
             case SCAVENGER_HUNT -> RoundContent.hunt(rng);
             case PRECISION_CRAFT -> RoundContent.crafts(rng);
-            case VARIETY_MOB_BOUNTY -> List.of(RoundContent.pickOne(RoundContent.BOUNTIES, rng));
+            case VARIETY_MOB_BOUNTY -> RoundContent.bounties(rng);
             case TYPE_CATCH_CONTEST -> List.of(RoundContent.pickOne(RoundContent.CATCH_TYPES, rng));
             default -> List.of();
         };
+        this.goal = switch (type) {
+            case TRIVIA, WORD_SCRAMBLE -> 1;
+            case SCAVENGER_HUNT, PRECISION_CRAFT, VARIETY_MOB_BOUNTY -> targets.size();
+            case FISHING_DERBY, TYPE_CATCH_CONTEST, BATTLE_BLITZ, APRICORN_HARVEST -> pointsGoal;
+        };
         this.prompt = switch (type) {
             case TRIVIA, WORD_SCRAMBLE -> question.text();
-            case SCAVENGER_HUNT -> "Find and submit each listed item. The fastest players earn bonus points!";
-            case FISHING_DERBY -> "Catch as many fish as you can. Treasure is worth extra, but move or look around between catches!";
-            case VARIETY_MOB_BOUNTY -> "Defeat as many different mobs as you can. The bounty target is worth triple!";
-            case PRECISION_CRAFT -> "Craft or brew each listed item. The fastest players earn bonus points!";
-            case TYPE_CATCH_CONTEST -> "Catch different " + targets.getFirst() + "-type species. High IVs and shinies earn bonus points!";
-            case BATTLE_BLITZ -> "Win as many battles as you can. Higher-level opponents are worth more!";
-            case APRICORN_HARVEST -> "Harvest as many apricorns as you can!";
+            case SCAVENGER_HUNT -> "Find and submit every listed item.";
+            case FISHING_DERBY -> "Catch fish until you have " + goal
+                    + " points. Treasure is worth extra, but move or look around between catches!";
+            case VARIETY_MOB_BOUNTY -> "Defeat every mob on the list. Each one counts once.";
+            case PRECISION_CRAFT -> "Craft or brew every listed item.";
+            case TYPE_CATCH_CONTEST -> "Catch different " + targets.getFirst() + "-type species until you have " + goal
+                    + " points. High IVs and shinies are worth more!";
+            case BATTLE_BLITZ -> "Win battles until you have " + goal + " points. Higher-level opponents are worth more!";
+            case APRICORN_HARVEST -> "Harvest apricorns or berries until you have " + goal + " points!";
         };
     }
 
@@ -134,11 +153,53 @@ public final class Round {
         return standings().stream().map(Entry::id).toList().indexOf(id) + 1;
     }
 
-    public int answer(UUID id, String playerName, String text) {
-        if (question == null || tallies.containsKey(id) || tallies.size() >= QUIZ_POINTS.length || !question.accepts(text)) {
+    int goal() {
+        return goal;
+    }
+
+    int progress(UUID id) {
+        Tally tally = tallies.get(id);
+        if (tally == null) {
             return 0;
         }
-        return award(id, playerName, QUIZ_POINTS[tallies.size()]);
+        return switch (type) {
+            case TRIVIA, WORD_SCRAMBLE -> 1;
+            case SCAVENGER_HUNT, PRECISION_CRAFT, VARIETY_MOB_BOUNTY -> tally.claims.size();
+            case FISHING_DERBY, TYPE_CATCH_CONTEST, BATTLE_BLITZ, APRICORN_HARVEST -> tally.points;
+        };
+    }
+
+    boolean reached(UUID id) {
+        return progress(id) >= goal;
+    }
+
+    boolean done(UUID id, String target) {
+        Tally tally = tallies.get(id);
+        return tally != null && targets.contains(target) && tally.claims.contains(target);
+    }
+
+    AnswerFilter filter() {
+        return filter;
+    }
+
+    String solution() {
+        return question == null ? null : question.answers().getFirst();
+    }
+
+    Attempt lastAttempt(UUID id) {
+        return attempts.get(id);
+    }
+
+    Verdict answer(UUID id, String playerName, String text) {
+        if (question == null) {
+            return Verdict.WRONG;
+        }
+        Verdict verdict = reached(id) ? Verdict.ALREADY : filter.accepts(text) ? Verdict.RIGHT : Verdict.WRONG;
+        if (verdict == Verdict.RIGHT) {
+            award(id, playerName, QUIZ_POINTS);
+        }
+        attempts.compute(id, (unused, last) -> new Attempt(verdict, last == null ? 1 : last.count + 1));
+        return verdict;
     }
 
     public int submit(UUID id, String playerName, String itemId) {
@@ -163,10 +224,7 @@ public final class Round {
     }
 
     public int kill(UUID id, String playerName, String mobId) {
-        if (type != EventType.VARIETY_MOB_BOUNTY || NON_MOBS.contains(mobId) || !claim(id, mobId)) {
-            return 0;
-        }
-        return award(id, playerName, targets.contains(mobId) ? KILL_POINTS * BOUNTY_MULTIPLIER : KILL_POINTS);
+        return type == EventType.VARIETY_MOB_BOUNTY ? complete(id, playerName, mobId) : 0;
     }
 
     public int capture(UUID id, String playerName, String species, Set<String> types, int ivTotal, boolean shiny) {
@@ -193,8 +251,7 @@ public final class Round {
         if (!targets.contains(targetId) || !claim(id, targetId)) {
             return 0;
         }
-        int place = completions.merge(targetId, 1, Integer::sum) - 1;
-        return award(id, playerName, COMPLETION_POINTS + (place < SPEED_BONUS.length ? SPEED_BONUS[place] : 0));
+        return award(id, playerName, COMPLETION_POINTS);
     }
 
     private boolean claim(UUID id, String key) {

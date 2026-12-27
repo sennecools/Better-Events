@@ -11,11 +11,14 @@ import java.util.Objects;
 import java.util.OptionalInt;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.HoverEvent;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundBundlePacket;
@@ -38,6 +41,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.FireworkExplosion;
 import net.minecraft.world.item.component.Fireworks;
+import net.neoforged.fml.ModList;
 
 /** Main thread only. */
 public final class Presentation {
@@ -45,6 +49,7 @@ public final class Presentation {
     private static final int CUE_SECONDS = 10;
     private static final int TITLE_CUE_SECONDS = 3;
     private static final int MAX_SUBTITLE = 45;
+    private static final long JOIN_DELAY_MILLIS = 2_000;
     private static final double FIREWORK_RANGE = 64.0;
 
     private record Bar(ServerPlayer player, ServerBossEvent event) {
@@ -56,7 +61,10 @@ public final class Presentation {
     private final MinecraftServer server;
     private final Map<UUID, Bar> bars = new HashMap<>();
     private final Set<UUID> hidden = new HashSet<>();
+    // Login times of players who may still see the loading screen, which swallows titles.
+    private final Map<UUID, Long> joins = new HashMap<>();
     private Round round;
+    private Config config;
     private long now;
     private int lastCue;
 
@@ -64,24 +72,28 @@ public final class Presentation {
         this.server = Objects.requireNonNull(server, "server");
     }
 
-    public void start(Round started, Config config) {
+    public void start(Round started, Config startConfig) {
         removeBars();
         round = started;
+        config = startConfig;
         now = started.startMillis();
         lastCue = CUE_SECONDS + 1;
+        joins.values().removeIf(joinedMillis -> loaded(joinedMillis, now));
 
-        String name = displayName(started.type());
-        broadcast(prefix().append(Component.literal(name + " has started! ").withStyle(ChatFormatting.GOLD))
-            .append(Component.literal(instructions(started)).withStyle(ChatFormatting.WHITE)));
+        Component message = announcement(started, startConfig, false, now, ModList.get()::isLoaded);
+        server.getPlayerList().broadcastSystemMessage(message,
+            player -> joins.containsKey(player.getUUID()) ? null : message, false);
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
-            if (!hidden.contains(player.getUUID())) {
-                title(player, Component.literal(name).withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD),
-                    Component.literal(subtitle(started.prompt())).withStyle(ChatFormatting.YELLOW), 10, 60, 20);
-                player.playNotifySound(SoundEvents.NOTE_BLOCK_BELL.value(), SoundSource.MASTER, 0.7F, 1.2F);
-                updateBar(player);
+            if (!joins.containsKey(player.getUUID())) {
+                display(player);
             }
         }
-        Discord.started(started, config);
+        Discord.started(started, startConfig);
+    }
+
+    /** Call at every login, also when no event runs; a running event is shown once the client has loaded. */
+    void joined(ServerPlayer player) {
+        joins.put(player.getUUID(), System.currentTimeMillis());
     }
 
     public void tick(Round active, long nowMillis) {
@@ -90,11 +102,20 @@ public final class Presentation {
         Set<UUID> online = server.getPlayerList().getPlayers().stream()
             .map(ServerPlayer::getUUID).collect(Collectors.toSet());
         bars.keySet().retainAll(online);
+        joins.keySet().retainAll(online);
 
         OptionalInt cue = cue(active.endMillis() - nowMillis, lastCue);
         cue.ifPresent(second -> lastCue = second);
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
-            if (!hidden.contains(player.getUUID())) {
+            UUID id = player.getUUID();
+            Long joinedMillis = joins.get(id);
+            if (joinedMillis != null) {
+                if (loaded(joinedMillis, nowMillis)) {
+                    joins.remove(id);
+                    player.sendSystemMessage(announcement(active, config, true, nowMillis, ModList.get()::isLoaded));
+                    display(player);
+                }
+            } else if (!hidden.contains(id)) {
                 updateBar(player);
                 cue.ifPresent(second -> playCue(player, second));
             }
@@ -106,31 +127,29 @@ public final class Presentation {
             return;
         }
         UUID id = player.getUUID();
-        player.displayClientMessage(Component.literal("+" + points(points)).withStyle(ChatFormatting.GREEN)
-            .append(Component.literal("  #" + round.rank(id) + "  " + points(round.score(id)) + " total")
-                .withStyle(ChatFormatting.GRAY)), true);
+        player.displayClientMessage(Component.literal(feedbackText(round, id, points))
+            .withStyle(ChatFormatting.GREEN), true);
         player.playNotifySound(SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.MASTER, 0.35F, 1.4F);
         if (!hidden.contains(id)) {
             updateBar(player);
         }
     }
 
-    public void finish(Round finished, Config config) {
+    public void finish(Round finished, Config finishedConfig) {
         removeBars();
         round = null;
+        config = null;
 
         MutableComponent results = prefix()
-            .append(Component.literal(displayName(finished.type()) + " is over!").withStyle(ChatFormatting.GOLD));
+            .append(Component.literal(displayName(finished.type()) + " is over!").withStyle(ChatFormatting.GOLD))
+            .append(Component.literal(" " + outcome(finished)).withStyle(ChatFormatting.GRAY));
         List<Round.Entry> podium = podium(finished);
-        if (podium.isEmpty()) {
-            results.append(Component.literal(" Nobody scored this time.").withStyle(ChatFormatting.GRAY));
-        }
         for (Round.Entry entry : podium) {
             results.append(Component.literal("\n #" + finished.rank(entry.id()) + " ").withStyle(ChatFormatting.YELLOW))
                 .append(Component.literal(entry.name()).withStyle(ChatFormatting.WHITE))
                 .append(Component.literal(" - " + points(entry.points())).withStyle(ChatFormatting.GRAY));
         }
-        broadcast(results);
+        server.getPlayerList().broadcastSystemMessage(results, false);
 
         for (Round.Entry entry : podium) {
             ServerPlayer winner = server.getPlayerList().getPlayer(entry.id());
@@ -138,13 +157,15 @@ public final class Presentation {
                 celebrate(winner);
             }
         }
-        Discord.finished(finished, config);
+        Discord.finished(finished, finishedConfig);
     }
 
     public void clear() {
         removeBars();
         hidden.clear();
+        joins.clear();
         round = null;
+        config = null;
     }
 
     public void hide(UUID id) {
@@ -167,20 +188,84 @@ public final class Presentation {
         return round.standings().stream().filter(entry -> entry.points() > 0).limit(PODIUM_SIZE).toList();
     }
 
+    static MutableComponent announcement(Round round, Config config, boolean joining, long nowMillis,
+                                         Predicate<String> installed) {
+        String reward = EventText.reward(config.goalReward(round.type()), installed);
+        MutableComponent message = prefix()
+            .append(Component.literal(displayName(round.type()) + (joining ? " is running!" : " has started!"))
+                .withStyle(ChatFormatting.GOLD))
+            .append(Component.literal("\n" + assignment(round)).withStyle(ChatFormatting.WHITE))
+            .append(Component.literal("\n" + EventText.how(round.type())).withStyle(ChatFormatting.GRAY));
+        if (!reward.isEmpty()) {
+            message.append(Component.literal("\nEveryone who " + achievement(round) + " wins " + reward + ".")
+                .withStyle(ChatFormatting.GREEN));
+        }
+        String time = joining
+            ? countdown(round.endMillis() - nowMillis) + " left."
+            : "Lasts " + EventText.length(round.endMillis() - round.startMillis()) + ".";
+        return message.append(Component.literal("\n" + time + " ").withStyle(ChatFormatting.YELLOW)).append(openButton());
+    }
+
+    private static Component openButton() {
+        return Component.literal("[Open event]").withStyle(style -> style
+            .withColor(ChatFormatting.AQUA)
+            .withUnderlined(true)
+            .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/event"))
+            .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT,
+                Component.literal("See the task, your progress and the reward"))));
+    }
+
     static String instructions(Round round) {
+        return assignment(round) + "\n" + EventText.how(round.type()) + " " + promise(round);
+    }
+
+    /** What to do, with the list when there is one. */
+    static String assignment(Round round) {
         return switch (round.type()) {
-            case SCAVENGER_HUNT, PRECISION_CRAFT, VARIETY_MOB_BOUNTY -> round.prompt() + "\n"
+            case SCAVENGER_HUNT, PRECISION_CRAFT, VARIETY_MOB_BOUNTY -> EventText.task(round) + "\n"
                 + round.targets().stream().map(Presentation::targetName).collect(Collectors.joining(", "));
-            default -> round.prompt();
+            default -> EventText.task(round);
         };
+    }
+
+    static String promise(Round round) {
+        return "Everyone who " + achievement(round) + " wins the same reward.";
+    }
+
+    private static String achievement(Round round) {
+        return switch (round.type()) {
+            case TRIVIA, WORD_SCRAMBLE -> "gets it right";
+            case SCAVENGER_HUNT, PRECISION_CRAFT, VARIETY_MOB_BOUNTY -> "finishes the list";
+            case FISHING_DERBY, TYPE_CATCH_CONTEST, BATTLE_BLITZ, APRICORN_HARVEST -> "reaches " + points(round.goal());
+        };
+    }
+
+    static String feedbackText(Round round, UUID player, int points) {
+        if (round.type().flash()) {
+            return "You got it! Reward when the round ends";
+        }
+        return "+" + points(points) + "  " + round.progress(player) + "/" + round.goal() + " "
+            + EventText.goalUnit(round.type()) + (round.reached(player) ? "  Goal reached!" : "");
+    }
+
+    static String outcome(Round round) {
+        if (podium(round).isEmpty()) {
+            return "Nobody scored this time.";
+        }
+        long winners = round.standings().stream().filter(entry -> round.reached(entry.id())).count();
+        if (winners == 0) {
+            return "Nobody reached the goal this time.";
+        }
+        return (winners == 1 ? "1 player " : winners + " players ")
+            + (round.type().flash() ? "got it right." : "reached the goal.");
     }
 
     static String targetName(String id) {
         return id.equals(RoundContent.BREW_TARGET) ? "Potion of Healing II" : titleCase(id.substring(id.indexOf(':') + 1));
     }
 
-    static String subtitle(String prompt) {
-        return prompt.length() <= MAX_SUBTITLE ? prompt : "See chat for details";
+    static String subtitle(String task) {
+        return task.length() <= MAX_SUBTITLE ? task : "See chat for details";
     }
 
     static String displayName(EventType type) {
@@ -206,12 +291,6 @@ public final class Presentation {
         return String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60);
     }
 
-    static String barText(Round round, UUID player, long nowMillis) {
-        int rank = round.rank(player);
-        return displayName(round.type()) + " | " + countdown(round.endMillis() - nowMillis)
-            + " | " + (rank == 0 ? "Unranked" : "#" + rank) + " | " + points(round.score(player));
-    }
-
     static float progress(Round round, long nowMillis) {
         double fraction = (double) (round.endMillis() - nowMillis) / (round.endMillis() - round.startMillis());
         return (float) Math.clamp(fraction, 0.0, 1.0);
@@ -224,13 +303,27 @@ public final class Presentation {
         return progress(round, nowMillis) <= 0.25F ? BossEvent.BossBarColor.YELLOW : BossEvent.BossBarColor.GREEN;
     }
 
+    static boolean loaded(long joinedMillis, long nowMillis) {
+        return nowMillis - joinedMillis >= JOIN_DELAY_MILLIS;
+    }
+
     static OptionalInt cue(long remainingMillis, int lastCue) {
         long seconds = secondsLeft(remainingMillis);
         return seconds > 0 && seconds < lastCue ? OptionalInt.of((int) seconds) : OptionalInt.empty();
     }
 
+    private void display(ServerPlayer player) {
+        if (hidden.contains(player.getUUID())) {
+            return;
+        }
+        title(player, Component.literal(displayName(round.type())).withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD),
+            Component.literal(subtitle(EventText.task(round))).withStyle(ChatFormatting.YELLOW), 10, 60, 20);
+        player.playNotifySound(SoundEvents.NOTE_BLOCK_BELL.value(), SoundSource.MASTER, 0.7F, 1.2F);
+        updateBar(player);
+    }
+
     private void updateBar(ServerPlayer player) {
-        Component name = Component.literal(barText(round, player.getUUID(), now));
+        Component name = Component.literal(EventText.bar(round, player.getUUID(), now));
         Bar bar = bars.get(player.getUUID());
         // Respawning and relogging replace the ServerPlayer instance.
         if (bar != null && bar.player() != player) {
@@ -261,10 +354,6 @@ public final class Presentation {
             title(player, Component.literal(Integer.toString(second)).withStyle(ChatFormatting.RED),
                 Component.empty(), 0, 15, 5);
         }
-    }
-
-    private void broadcast(Component message) {
-        server.getPlayerList().broadcastSystemMessage(message, false);
     }
 
     private static MutableComponent prefix() {

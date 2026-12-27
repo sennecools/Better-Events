@@ -8,9 +8,14 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import net.minecraft.ChatFormatting;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Inventory;
@@ -20,6 +25,7 @@ import net.minecraft.world.item.enchantment.ItemEnchantments;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.ModList;
+import net.neoforged.neoforge.event.CommandEvent;
 import net.neoforged.neoforge.event.ServerChatEvent;
 import net.neoforged.neoforge.event.brewing.PlayerBrewedPotionEvent;
 import net.neoforged.neoforge.event.brewing.PotionBrewEvent;
@@ -29,12 +35,23 @@ import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import org.slf4j.Logger;
 
-/** Translates NeoForge and Cobblemon harvest events into round scoring. */
+/** Translates NeoForge and Cobblemon harvest events into round scoring and keeps quiz answers out of chat. */
 public final class Gameplay {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final int POTION_SLOTS = 3;
     private static final Set<String> TREASURE =
             Set.of("minecraft:name_tag", "minecraft:nautilus_shell", "minecraft:saddle", "minecraft:enchanted_book");
+    // Group 1 is the text others would read; the recipient of a private message is not part of it.
+    private static final Pattern SPEAKING_COMMAND = Pattern.compile(
+            "/?(?:[^ :]+:)?(?:me|g|say|nickname|nick|teammsg|tm|ftbteams msg|ap-chatbox|advancedperipherals chatbox"
+                    + "|(?:msg|tell|w) +(?:\"[^\"]*\"|[^ ]+)) (.*)",
+            Pattern.DOTALL);
+    static final String RIGHT = "Right! Your reward comes when the round ends.";
+    static final String ALREADY = "You already had it right. Your message was hidden so others can still guess.";
+    static final String WRONG = "That is not the word, try again. Nobody saw your message.";
+    static final String CLOSED = "Too late, the round is over. Nobody saw your message.";
+    static final String NOT_SENT =
+            "Not sent: that message could give the answer away. Type only your answer in chat to take part.";
     private static boolean harvestInstalled;
 
     private final BrewLedger brews = new BrewLedger();
@@ -92,15 +109,48 @@ public final class Gameplay {
         installHarvest();
     }
 
-    @SubscribeEvent(priority = EventPriority.LOWEST)
+    // HIGHEST, because FTB Teams, Better-Discord-Link and Better-Map pass chat on at lower priorities.
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void onChat(ServerChatEvent event) {
-        award(event.getPlayer(), (round, player) -> {
-            int points = round.answer(player.getUUID(), name(player), event.getRawText());
-            if (points > 0) {
-                event.setCanceled(true);
-            }
-            return points;
-        });
+        String text = event.getRawText();
+        if (BetterEvents.hideChat(text)) {
+            event.setCanceled(true);
+            ServerPlayer player = event.getPlayer();
+            Controller controller = BetterEvents.controller();
+            tell(player, privateLine(controller.current().filter(), text, () -> controller.answer(player, text)));
+        }
+    }
+
+    // These commands reach other players without a ServerChatEvent.
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public void onCommand(CommandEvent event) {
+        String command = event.getParseResults().getReader().getString();
+        if (event.getParseResults().getContext().getSource().getEntity() instanceof ServerPlayer player
+                && isReal(player) && BetterEvents.hideChat(spokenText(command))) {
+            event.setCanceled(true);
+            tell(player, NOT_SENT);
+        }
+    }
+
+    static String spokenText(String command) {
+        Matcher matcher = SPEAKING_COMMAND.matcher(command);
+        return matcher.matches() ? matcher.group(1) : "";
+    }
+
+    static String privateLine(AnswerFilter filter, String text, Supplier<Controller.Submission> submit) {
+        if (!filter.accepts(text) && !filter.scrambles(text)) {
+            return NOT_SENT;
+        }
+        return switch (submit.get()) {
+            case RIGHT -> RIGHT;
+            case ALREADY -> ALREADY;
+            case WRONG -> WRONG;
+            case CLOSED -> CLOSED;
+        };
+    }
+
+    private static void tell(ServerPlayer player, String line) {
+        player.sendSystemMessage(Component.literal(line).withStyle(ChatFormatting.YELLOW));
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST)

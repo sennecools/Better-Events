@@ -2,14 +2,24 @@ package com.betterevents;
 
 import com.betterevents.Config.Reward;
 import com.betterevents.Config.Table;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.phys.Vec2;
+import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.items.ItemStackHandler;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -22,48 +32,125 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class RewardsTest {
 
     private static final Table TABLE = new Table(
-            new Reward(100, 10, Map.of("minecraft:diamond", 3)),
-            new Reward(50, 5, Map.of("minecraft:diamond", 2)),
-            new Reward(25, 2, Map.of()),
-            new Reward(1, 1, Map.of("minecraft:diamond", 1)),
-            new Reward(1000, 0, Map.of("minecraft:apple", 4)));
+            new Reward(25, 10, Map.of("minecraft:diamond", 1)),
+            new Reward(50, 20, Map.of("minecraft:diamond", 3)),
+            new Reward(1, 1, Map.of("minecraft:golden_carrot", 8)),
+            new Reward(1000, 0, Map.of("minecraft:diamond", 2, "minecraft:apple", 4)));
 
-    private static Round.Entry entry(int id, int points) {
-        return new Round.Entry(new UUID(0, id), "player" + id, points);
+    private static Config config(int communityGoal) {
+        return new Config("shared", 120, 10, 90, 2, communityGoal, 17, "", Config.defaults().goals(),
+                Map.of("shared", TABLE));
+    }
+
+    private static Round round(EventType type, int pointsGoal) {
+        return new Round(type, "shared", 1000, 2000, new Random(7), pointsGoal);
+    }
+
+    private static UUID player(int id) {
+        return new UUID(0, id);
+    }
+
+    private static void harvest(Round round, int id, int times) {
+        for (int time = 0; time < times; time++) {
+            round.harvest(player(id), "player" + id);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = EventType.class, names = {"TRIVIA", "WORD_SCRAMBLE"})
+    void everyRightAnswerPaysTheSameQuizReward(EventType quiz) {
+        Round round = round(quiz, 1);
+        for (int id = 1; id <= 5; id++) {
+            round.answer(player(id), "player" + id, round.solution());
+        }
+        round.answer(player(6), "player6", "certainly not the answer");
+
+        Map<UUID, Reward> payouts = Rewards.payouts(config(0), round);
+
+        assertEquals(5, payouts.size());
+        assertEquals(Set.of(TABLE.quiz()), Set.copyOf(payouts.values()));
+        assertFalse(payouts.containsKey(player(6)));
     }
 
     @Test
-    void onlyPlayersWithAPointScore() {
-        assertEquals(List.of(entry(1, 5), entry(2, 1)), Rewards.scorers(List.of(entry(1, 5), entry(2, 1), entry(3, 0))));
+    void theGoalPaysTheFullRewardInsteadOfParticipation() {
+        Round round = round(EventType.APRICORN_HARVEST, 3);
+        harvest(round, 1, 9);
+        harvest(round, 2, 3);
+        harvest(round, 3, 2);
+
+        assertEquals(Map.of(player(1), TABLE.event(), player(2), TABLE.event(), player(3), TABLE.participation()),
+                Rewards.payouts(config(0), round));
     }
 
     @Test
-    void topThreeGetTheirPlaceOnTopOfParticipation() {
-        Map<UUID, Reward> payouts = Rewards.payouts(TABLE,
-                List.of(entry(4, 9), entry(3, 7), entry(2, 7), entry(1, 1)), false);
+    void aFinishedListPaysTheFullReward() {
+        Round round = round(EventType.SCAVENGER_HUNT, 1);
+        round.targets().forEach(item -> round.submit(player(1), "player1", item));
+        round.submit(player(2), "player2", round.targets().getFirst());
 
-        assertEquals(List.of(new UUID(0, 4), new UUID(0, 3), new UUID(0, 2), new UUID(0, 1)),
-                List.copyOf(payouts.keySet()));
-        assertEquals(new Reward(101, 11, Map.of("minecraft:diamond", 4)), payouts.get(new UUID(0, 4)));
-        assertEquals(new Reward(51, 6, Map.of("minecraft:diamond", 3)), payouts.get(new UUID(0, 3)));
-        assertEquals(new Reward(26, 3, Map.of("minecraft:diamond", 1)), payouts.get(new UUID(0, 2)));
-        assertEquals(TABLE.participation(), payouts.get(new UUID(0, 1)));
+        assertEquals(Map.of(player(1), TABLE.event(), player(2), TABLE.participation()),
+                Rewards.payouts(config(0), round));
     }
 
     @Test
-    void communityBonusGoesToEveryScorer() {
-        Map<UUID, Reward> payouts = Rewards.payouts(TABLE,
-                List.of(entry(1, 4), entry(2, 3), entry(3, 2), entry(4, 1)), true);
+    void theCommunityBonusComesOnTopForEveryScorer() {
+        Round round = round(EventType.APRICORN_HARVEST, 3);
+        harvest(round, 1, 3);
+        harvest(round, 2, 1);
 
-        assertEquals(new Reward(1101, 11, Map.of("minecraft:diamond", 4, "minecraft:apple", 4)),
-                payouts.get(new UUID(0, 1)));
-        assertEquals(new Reward(1001, 1, Map.of("minecraft:diamond", 1, "minecraft:apple", 4)),
-                payouts.get(new UUID(0, 4)));
+        assertEquals(Map.of(
+                        player(1), new Reward(1050, 20, Map.of("minecraft:diamond", 5, "minecraft:apple", 4)),
+                        player(2), new Reward(1001, 1, Map.of("minecraft:golden_carrot", 8, "minecraft:diamond", 2,
+                                "minecraft:apple", 4))),
+                Rewards.payouts(config(4), round));
+        assertEquals(TABLE.event(), Rewards.payouts(config(5), round).get(player(1)));
     }
 
     @Test
     void nobodyScoringPaysNobody() {
-        assertTrue(Rewards.payouts(TABLE, List.of(), true).isEmpty());
+        assertTrue(Rewards.payouts(config(1), round(EventType.FISHING_DERBY, 50)).isEmpty());
+    }
+
+    @Test
+    void theDepositKeyIsUniquePerEventAndPlayer() {
+        assertEquals("betterevents:1000:trivia:" + player(1), Rewards.depositKey(round(EventType.TRIVIA, 1), player(1)));
+    }
+
+    @Test
+    void itemsFillTheInventoryAndTheRestIsReturned() {
+        ItemStackHandler inventory = new ItemStackHandler(2);
+        inventory.setStackInSlot(0, new ItemStack(Items.DIAMOND, 60));
+
+        assertEquals(Map.of("minecraft:diamond", 6), Rewards.insert(inventory, Map.of("minecraft:diamond", 74)));
+        assertEquals(64, inventory.getStackInSlot(0).getCount());
+        assertEquals(64, inventory.getStackInSlot(1).getCount());
+        assertEquals(Map.of("minecraft:apple", 1), Rewards.insert(inventory, Map.of("minecraft:apple", 1)));
+    }
+
+    @Test
+    void anItemThatIsNotRegisteredIsReturnedAndNotLost() {
+        assertEquals(Map.of("removedmod:coin", 2),
+                Rewards.insert(new ItemStackHandler(1), Map.of("removedmod:coin", 2, "minecraft:apple", 1)));
+    }
+
+    @Test
+    void whatWasGivenIsTheOwedAmountWithoutTheRest() {
+        assertEquals(Map.of("minecraft:diamond", 2), Rewards.minus(
+                Map.of("minecraft:diamond", 3, "minecraft:apple", 4), Map.of("minecraft:diamond", 1, "minecraft:apple", 4)));
+    }
+
+    @Test
+    void aCommandAnswersThroughItsColour() {
+        CompletableFuture<Void> added = new CompletableFuture<>();
+        CommandSourceStack source = new CommandSourceStack(new Rewards.CommandAnswer(added), Vec3.ZERO, Vec2.ZERO, null, 4,
+                "test", Component.literal("test"), null, null);
+        source.sendSuccess(() -> Component.literal("Added 20 XP"), true);
+        assertTrue(added.isDone() && !added.isCompletedExceptionally());
+
+        CompletableFuture<Void> refused = new CompletableFuture<>();
+        source.withSource(new Rewards.CommandAnswer(refused)).sendFailure(Component.literal("Busy"));
+        assertEquals("Busy", assertThrows(CompletionException.class, refused::join).getCause().getMessage());
     }
 
     @Test

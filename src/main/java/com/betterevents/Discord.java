@@ -61,7 +61,12 @@ final class Discord {
     static JsonObject startPayload(Round round) {
         JsonObject embed = embed(Presentation.displayName(round.type()) + " started", START_COLOR,
             Instant.ofEpochMilli(round.startMillis()));
-        embed.addProperty("description", escape(Presentation.instructions(round), MAX_PROMPT));
+        // Not instructions(): "type the word in chat" would invite answers in the Discord channel.
+        String assignment = Presentation.assignment(round).lines()
+            .map(line -> escape(line, MAX_PROMPT))
+            .collect(Collectors.joining("\n"));
+        embed.addProperty("description",
+            assignment + "\nJoin the server to take part. " + Presentation.promise(round));
         JsonArray fields = new JsonArray();
         fields.add(field("Ends", "<t:" + round.endMillis() / 1000 + ":R>"));
         embed.add("fields", fields);

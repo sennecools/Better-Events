@@ -18,6 +18,8 @@ public final class Controller {
 
     enum Start { STARTED, ALREADY_RUNNING, NOT_IN_PROFILE, LOW_TPS }
 
+    enum Submission { RIGHT, ALREADY, WRONG, CLOSED }
+
     private record Active(Round round, Config config) {
     }
 
@@ -52,13 +54,50 @@ public final class Controller {
     }
 
     public void award(ServerPlayer player, ToIntFunction<Round> action) {
-        Round round = current();
-        if (round == null || host.now() >= round.endMillis() || !host.real(player)) {
+        if (!open(player)) {
             return;
         }
-        int points = action.applyAsInt(round);
+        int points = action.applyAsInt(current());
         if (points > 0) {
             host.feedback(player, points);
+        }
+    }
+
+    /** Submits a quiz answer; CLOSED when no quiz runs, the time is over or the player is not real. */
+    Submission answer(ServerPlayer player, String text) {
+        return answer(player, player.getUUID(), player.getGameProfile().getName(), text);
+    }
+
+    Submission answer(ServerPlayer player, UUID id, String name, String text) {
+        if (!open(player) || !current().type().flash()) {
+            return Submission.CLOSED;
+        }
+        Round round = current();
+        return switch (round.answer(id, name, text)) {
+            case RIGHT -> {
+                host.feedback(player, round.score(id));
+                yield Submission.RIGHT;
+            }
+            case ALREADY -> Submission.ALREADY;
+            case WRONG -> Submission.WRONG;
+        };
+    }
+
+    private boolean open(ServerPlayer player) {
+        Round round = current();
+        return round != null && host.now() < round.endMillis() && host.real(player);
+    }
+
+    /** Called at every login, also when no event runs, because earned rewards may still be waiting. */
+    void joined(ServerPlayer player) {
+        if (!host.real(player)) {
+            return;
+        }
+        // An exception in the login event would disconnect the player.
+        try {
+            host.joined(player);
+        } catch (RuntimeException e) {
+            LOGGER.error("Could not handle the login of {}", player, e);
         }
     }
 
@@ -67,7 +106,13 @@ public final class Controller {
         return last;
     }
 
+    // Older Better-UI versions read this by name.
     Config config() {
+        return activeConfig();
+    }
+
+    /** The config the running event started with, or the loaded one when no event runs. */
+    Config activeConfig() {
         return active == null ? config : active.config();
     }
 
@@ -120,11 +165,12 @@ public final class Controller {
             return Start.LOW_TPS;
         }
         long now = host.now();
-        int minutes = type.flash() ? config.flashDurationMinutes() : config.eventDurationMinutes();
-        Round round = new Round(type, config.profile(), now, now + TimeUnit.MINUTES.toMillis(minutes), random);
+        long duration = config.durationMillis(type);
+        Round round = new Round(type, config.profile(), now, now + duration, random, config.pointsGoal(type));
         active = new Active(round, config);
         scheduler.started(type, now);
-        LOGGER.info("Event {} started for {} minutes", type.id(), minutes);
+        BetterEvents.publishChatFilter(round.filter());
+        LOGGER.info("Event {} started for {} seconds", type.id(), TimeUnit.MILLISECONDS.toSeconds(duration));
         host.started(round, config);
         return Start.STARTED;
     }
@@ -148,6 +194,7 @@ public final class Controller {
         Active done = active;
         active = null;
         last = done.round();
+        BetterEvents.publishChatFilter(AnswerFilter.NONE);
         LOGGER.info("Event {} ended with {} ranked players", last.type().id(), last.standings().size());
         try {
             host.pay(last, done.config());
@@ -159,6 +206,7 @@ public final class Controller {
 
     /** Server shutdown: players still get what they earned, without an announcement. */
     void close() {
+        BetterEvents.publishChatFilter(AnswerFilter.NONE);
         if (active != null) {
             settle();
         }
@@ -184,6 +232,8 @@ public final class Controller {
         boolean available(EventType type);
 
         boolean real(ServerPlayer player);
+
+        void joined(ServerPlayer player);
 
         void started(Round round, Config config);
 
@@ -235,6 +285,12 @@ public final class Controller {
         @Override
         public boolean real(ServerPlayer player) {
             return !(player instanceof FakePlayer) && server.getPlayerList().getPlayer(player.getUUID()) == player;
+        }
+
+        @Override
+        public void joined(ServerPlayer player) {
+            presentation.joined(player);
+            Rewards.deliverPending(player);
         }
 
         @Override

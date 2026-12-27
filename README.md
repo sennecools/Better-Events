@@ -17,9 +17,11 @@ scavenger hunt, fishing derby or trivia question, keeps score, and rewards every
 | **Java** | 21 |
 | **Side** | Dedicated server only. It does nothing in singleplayer or LAN worlds. |
 | **Players** | Install nothing. Vanilla clients can join, unless another mod on your server needs a client install. |
-| **Optional mods** | [Cobblemon, SimpleEconomy and Better-Leveling](#optional-mods) |
+| **Optional mods** | [Better-UI, Cobblemon, SimpleEconomy, Better-Leveling and more](#optional-mods) |
 
 ## Screenshots
+
+These pictures were made with version 1.0.0. Texts and points look a little different now.
 
 ![An active Scavenger Hunt: the boss bar shows time left, rank and points, and the action bar confirms a +15 point submission](docs/screenshots/event-active.png)
 
@@ -30,35 +32,141 @@ scavenger hunt, fishing derby or trivia question, keeps score, and rewards every
 ## Features
 
 - **Nine event types.** Four work on any server, two are made for All the Mods 10 and three for All the Mons.
+- **Everyone can win.** Each event has one clear goal, and everyone who reaches it gets the same full reward. Being first
+  does not pay more.
 - **Runs by itself.** Events start on a timer, wait until enough players are online and the TPS is healthy, and never
   repeat the previous type when another one is available.
-- **Clear for players.** Boss bar, titles, sounds and a final countdown, which each player can hide with `/event hide`.
-- **Rewards for everyone who scores.** Items, plus coins and XP through [optional mods](#optional-mods), with extra for the
-  top three and a bonus when the whole server reaches the community goal.
+- **Clear for players.** The boss bar says what to do and how much time is left. Players who join halfway get the same
+  explanation.
+- **Answers stay secret.** During trivia and word scramble, chat messages that give the answer away are
+  [hidden](#hidden-answers).
 - **Discord messages.** Optional webhook posts when an event starts and ends.
 - **Safe to change live.** `/event reload` checks the whole config and keeps the old settings if something is wrong.
 
 ## Quickstart
 
+Coming from 1.0.0? Read [Updating from 1.0.0](#updating-from-100) first.
+
 1. **Add the mod.** Download `betterevents-neoforge-1.21.1-<version>.jar` from the
    [releases page](https://github.com/sennecools/Better-Events/releases), or [build it yourself](#build-from-source), and
    put it in the `mods` folder of your NeoForge server. Do not use the file ending in `-sources.jar`.
-2. **Start the server once.** This creates `config/betterevents.json`.
+2. **Start the server once.** This creates `config/betterevents-settings.json`.
 3. **Change the settings you want**, then run `/event reload` in the console or as an operator.
 
-To check that it works, run `/event`. It shows how long until the next event. To try one right away, run
+To check that it works, run `/event status`. It shows how long until the next event. To try one right away, run
 `/event start trivia`.
+
+## How events work
+
+1. An event starts with a chat message, a title and a boss bar. They say what to do, what you can win and how long it
+   lasts: 90 seconds for trivia and word scramble, 10 minutes for the others.
+2. Take part as described under [Events](#events). The boss bar shows your progress, such as `2/5`.
+3. Rewards are paid when the event ends, not when you reach the goal.
+
+| Your result | What you get |
+|---|---|
+| You reached the goal | The full reward, the same for everyone |
+| You scored, but did not reach the goal | The smaller participation reward |
+| You did not score | Nothing |
+
+If all players together score enough points, everyone who scored also gets the community goal reward. The top three are
+named in chat and the winner gets fireworks, but the ranking does not change the rewards.
+
+### When a reward comes later
+
+A reward that cannot be given right away is saved and given later. A normal restart does not lose or repeat it.
+
+| Situation when the event ends | What happens |
+|---|---|
+| You are offline | Coins go to your balance right away. Items and XP come the next time you join. |
+| Your inventory is full | You get what fits, and nothing is dropped on the ground. The rest comes when you join again, respawn, or when the next event ends, if there is room by then. A chat message tells you. |
+| You are on the death screen | Items come when you respawn. |
+| The server is stopping | The event ends and all its rewards are saved. You get them the next time you join after the restart. |
+| Coins or XP could not be paid | They stay saved and are tried again when you join or respawn, and when the next event ends. |
+
+After a **crash**, the event that was running is lost and pays nothing. Saved rewards still waiting for delivery stay on
+disk. Items handed out since the last player save can be lost with other unsaved inventory changes. If a crash interrupts
+an XP payment, the server logs the player and amount for manual verification. It skips the retry to avoid paying twice.
+
+## Events
+
+The `shared` profile works on any server. `atm10` (made for All the Mods 10) and `allthemons` (made for All the Mons)
+add their own events and questions to it.
+
+| Type for `/event start` | Profile | Goal | How to take part |
+|---|---|---|---|
+| `trivia` | All | The right answer | Type only the answer in chat. Nobody else sees a right answer. |
+| `word_scramble` | All | The right word | Type only the unscrambled word in chat. Nobody else sees a right answer. |
+| `scavenger_hunt` | All | All 5 or 6 items | Carry the items and run `/event submit`. This takes one of each. You can submit in parts. |
+| `fishing_derby` | All | 50 points | 5 points per catch, 15 for treasure. Move or look around between catches, or they do not count. |
+| `variety_mob_bounty` | `atm10` | All 4 mobs | Kill every mob on the list, with the last hit from you. Each one counts once; other mobs do not count. |
+| `precision_craft` | `atm10` | 4 items and a Potion of Healing II | Craft each item yourself during the event. Brew the potion too, and take it out of the stand yourself. |
+| `type_catch_contest` | `allthemons` | 20 points | Catch different Pokémon species of the given type: 10 points each, 5 extra for high IVs and 15 extra for a shiny. |
+| `battle_blitz` | `allthemons` | 25 points | Win Pokémon battles: 5 points each, and up to 10 extra against a higher level. Wild Pokémon count, but catching one is not a win. |
+| `apricorn_harvest` | `allthemons` | 20 points | Harvest apricorns or berries: 1 point for each plant you pick. |
+
+The four goals in points are defaults. You can change them with [`goals`](#goals).
+
+### Hidden answers
+
+While trivia or word scramble runs, a chat message does not reach other players, Discord or the web map when it contains:
+
+- the answer, also inside a sentence, with other capitals, accents, spaces, punctuation or colour codes, or typed again by
+  someone who already had it right;
+- in word scramble, a word with exactly the same letters as the answer.
+
+The sender gets a private message that says what happened. A sentence with the answer in it is hidden but does not count:
+only the answer on its own does. Other wrong guesses appear in chat as normal. The answer is not posted in chat afterwards
+either.
+
+These commands are blocked in the same cases, and never count as an answer:
+
+- `/me`, `/say`, `/msg`, `/tell`, `/w`, `/teammsg`, `/tm`, and `/g` from Better-Discord-Link;
+- `/nickname` and `/nick`;
+- `/ftbteams msg` from FTB Teams. Messages in its team chat mode are checked too;
+- `/ap-chatbox` and `/advancedperipherals chatbox` from Advanced Peripherals. Its chat boxes do not receive hidden chat
+  messages either.
+
+All other commands, such as `/home diamond`, keep working.
+
+Good to know:
+
+- Some trivia answers are everyday words, such as `2` or `end`. Normal messages with that word are hidden too until the
+  round ends.
+- Numbers must stand on their own. When the answer is `12`, chat still shows `12x` and `120`. Words inside longer
+  words also stay visible, so `friend` still works when the answer is `end`.
+- Messages that come **from** Discord or the web map are only checked with the [mods listed below](#optional-mods). Anyone
+  reading the Discord channel can still see what is typed there. Sender names and attachment URLs are not filtered.
+- It cannot stop every trick: signs, books, item names, FTB team names, look-alike spelling such as `cr33per`, an answer
+  split over several messages, voice chat, a player's computer that posts through an Advanced Peripherals chat box, and
+  operators using `/tellraw` or `/title`.
+
+## Commands and permissions
+
+| Command | What it does | Who can use it |
+|---|---|---|
+| `/event` | Opens the Events tab if you have [Better-UI](#optional-mods). Otherwise the same as `/event status` | Everyone, console |
+| `/event status` | Shows the running event in chat with the reward, your progress and the scores. Without one, it shows the time until the next event, the last result and the possible events | Everyone, console |
+| `/event submit` | Hands in scavenger hunt items from your inventory. Renamed, enchanted or filled items only count when held | Players |
+| `/event hide` | Hides the boss bar, titles and countdown for you, until the server restarts. Chat messages stay | Players |
+| `/event show` | Shows them again | Players |
+| `/event start <type>` | Starts an event now. Ignores `minPlayers`, but not `minTps` or the profile | Operators, console |
+| `/event stop` | Ends the running event and pays the rewards | Operators, console |
+| `/event reload` | Reloads `config/betterevents-settings.json` | Operators, console |
+
+Operators need permission level 2 or higher. There are no separate permission nodes.
 
 ## Configuration
 
-All settings are in `config/betterevents.json`. You only need to write the settings you want to change. For example, an
-event every hour on an All the Mods 10 server, once five players are online:
+All settings are in `config/betterevents-settings.json`. You only need to write the settings you want to change. For
+example, an event every hour on an All the Mods 10 server, once five players are online, with an easier fishing derby:
 
 ```json
 {
   "profile": "atm10",
   "intervalMinutes": 60,
-  "minPlayers": 5
+  "minPlayers": 5,
+  "goals": { "fishing_derby": 30 }
 }
 ```
 
@@ -68,28 +176,29 @@ This is a complete, working example for the `shared` profile that uses the defau
 {
   "profile": "shared",
   "intervalMinutes": 120,
-  "eventDurationMinutes": 15,
-  "flashDurationMinutes": 5,
+  "eventDurationMinutes": 10,
+  "quizDurationSeconds": 90,
   "minPlayers": 2,
   "communityGoal": 100,
   "minTps": 17.0,
   "discordWebhookUrl": "",
+  "goals": {
+    "fishing_derby": 50,
+    "type_catch_contest": 20,
+    "battle_blitz": 25,
+    "apricorn_harvest": 20
+  },
   "rewards": {
     "shared": {
-      "first": {
-        "coins": 500,
-        "xp": 250,
-        "items": { "minecraft:diamond": 5 }
-      },
-      "second": {
-        "coins": 300,
-        "xp": 150,
-        "items": { "minecraft:diamond": 3 }
-      },
-      "third": {
+      "quiz": {
         "coins": 150,
         "xp": 100,
         "items": { "minecraft:diamond": 1 }
+      },
+      "event": {
+        "coins": 300,
+        "xp": 150,
+        "items": { "minecraft:diamond": 3 }
       },
       "participation": {
         "coins": 50,
@@ -113,24 +222,35 @@ This is a complete, working example for the `shared` profile that uses the defau
 | `profile` | Which events, questions and reward table to use. See [Events](#events). | `shared`, `atm10` or `allthemons` |
 | `intervalMinutes` | Minutes from the start of one event to the start of the next. The first event comes this long after the server starts. | 1 to 10080 (one week) |
 | `eventDurationMinutes` | Length of a normal event. | 1 up to `intervalMinutes` |
-| `flashDurationMinutes` | Length of a quick event: trivia and word scramble. | 1 up to `intervalMinutes` |
-| `minPlayers` | Players that must be online before an event starts by itself. `/event start` ignores this. | 1 or more |
+| `quizDurationSeconds` | Length of trivia and word scramble, in **seconds**. | 10 up to `intervalMinutes` × 60 |
+| `minPlayers` | Players that must be online before an event starts by itself. | 1 or more |
 | `communityGoal` | Points all players must score together to unlock the bonus reward. `0` turns it off. | 0 or more |
 | `minTps` | No event starts while the server runs slower than this. A healthy server runs at 20. `0` turns the check off. | 0 to 20 |
 | `discordWebhookUrl` | Posts event starts and results to Discord. See [Discord](#discord-messages). | `""` (off) or a Discord webhook URL |
-| `rewards` | One reward table per profile. | `shared`, `atm10` and `allthemons` |
+| `goals` | Points each player needs in a points event. See [Goals](#goals). | See below |
+| `rewards` | One reward table per profile. See [Rewards](#rewards). | `shared`, `atm10` and `allthemons` |
 
 If there are too few players or the TPS is too low, the mod tries again every minute.
+
+### Goals
+
+`goals` accepts `fishing_derby`, `type_catch_contest`, `battle_blitz` and `apricorn_harvest`, each from 1 to 1000000. The
+other events have a fixed goal: the right answer or the whole list.
+
+For `communityGoal`, it helps to know that a right answer and each finished list entry are worth 10 points. With the
+default of 100, ten right answers in one trivia round reach it.
 
 ### Rewards
 
 | Key | Who gets it |
 |---|---|
-| `first`, `second`, `third` | The top three players |
-| `participation` | Everyone with at least 1 point, including the top three |
-| `communityGoal` | Everyone with at least 1 point, if the community goal was reached |
+| `quiz` | Everyone with the right answer in trivia or word scramble |
+| `event` | Everyone who reaches the goal of any other event |
+| `participation` | Everyone who scored in those other events, but did not reach the goal |
+| `communityGoal` | Everyone who scored, if the community goal was reached. This comes on top of the other reward. |
 
-Rewards add up: with the example above, first place gets 550 coins, or 650 if the community goal was reached.
+A player gets either the full reward or the participation reward, never both. With the example above, finishing a
+scavenger hunt pays 300 coins, or 400 if the community goal was reached.
 
 Each reward can contain:
 
@@ -140,7 +260,11 @@ Each reward can contain:
 | `xp` | Better-Leveling XP, not vanilla experience. Needs Better-Leveling. | 0 to 1000000000 |
 | `items` | Items, written as `"namespace:item": amount`. Use `{}` for none. | 1 to 2304 of each item |
 
-Players must be online when the event ends to receive items.
+An item that does not exist on your server is skipped, with a warning in the log.
+
+Rewards that are [still waiting](#when-a-reward-comes-later) are in `data/betterevents/pending-rewards.json` inside your
+world folder, so they are part of a world backup. Do not edit or delete this file while the server runs. If it is damaged,
+the mod renames it to `pending-rewards.json.unreadable-<number>`, logs an error and does not pay what was in it.
 
 ### Good to know
 
@@ -149,7 +273,7 @@ Players must be online when the event ends to receive items.
   profile, anything you leave out of it gives nothing.
 - A misspelled setting or a wrong value is an error. `/event reload` then keeps the old settings and tells you what is
   wrong. If the server is starting, it stops with the reason in the log.
-- `/event reload` does not change an event that is already running.
+- `/event reload` does not change an event that is already running. That event keeps its length, goal and rewards.
 
 ### Discord messages
 
@@ -157,40 +281,48 @@ Players must be online when the event ends to receive items.
 2. Copy the webhook URL and paste it between the quotes of `discordWebhookUrl`.
 3. Run `/event reload`.
 
-Messages contain the event, the names and scores of the top three, and the totals. They never ping anyone.
+The start message contains the event and its task. The result message contains the names and scores of the top three, and
+the totals. They never contain the answer to a question and never ping anyone.
 
 **Keep the webhook URL secret.** Anyone who has it can post in your channel, so remove it before sharing your config.
 
-## Commands and permissions
+## Updating from 1.0.0
 
-| Command | What it does | Who can use it |
-|---|---|---|
-| `/event` or `/event status` | Shows the running event and scores, or the time until the next one | Everyone, console |
-| `/event submit` | Hands in scavenger hunt items from your inventory | Players |
-| `/event hide` | Hides the boss bar, titles and countdown for you, until the server restarts | Players |
-| `/event show` | Shows them again | Players |
-| `/event start <type>` | Starts an event now | Operators, console |
-| `/event stop` | Ends the running event and pays the rewards | Operators, console |
-| `/event reload` | Reloads `config/betterevents.json` | Operators, console |
+Stop the server, replace the 1.0.0 jar with the new one and start the server again. You do not have to edit anything.
 
-Operators need permission level 2 or higher. There are no separate permission nodes.
+Version 1.1.0 uses a new file. On the first start it reads your old `config/betterevents.json`, writes the converted
+settings to `config/betterevents-settings.json`, and says so in the log. The old file is never changed or deleted, but
+**editing it no longer has any effect**.
 
-## Events
+| 1.0.0 setting | In 1.1.0 |
+|---|---|
+| `eventDurationMinutes` | The old default of 15 becomes 10. Any other value stays the same. |
+| `flashDurationMinutes` | Becomes `quizDurationSeconds`. The old default of 5 minutes becomes 90 seconds. Any other value keeps its length. |
+| Reward `third` | Becomes `quiz` |
+| Reward `second` | Becomes `event` |
+| Reward `first` | Not used any more |
+| Everything else, including your Discord webhook | Stays the same |
 
-The `shared` profile works on any server. `atm10` (made for All the Mods 10) and `allthemons` (made for All the Mons)
-add their own events and questions to it.
+If you chose 15 or 5 minutes on purpose, set it again in the new file: `"eventDurationMinutes": 15` or
+`"quizDurationSeconds": 300`.
 
-| Type for `/event start` | Profile | How to score |
-|---|---|---|
-| `scavenger_hunt` | All | Find the listed items and run `/event submit`. This uses up one of each. The fastest players get bonus points. |
-| `fishing_derby` | All | Catch fish. Treasure is worth extra. Move or look around between catches, or they do not count. |
-| `trivia` | All | Type the answer in chat. The first three correct players score, and their answers stay hidden. |
-| `word_scramble` | All | Unscramble the word in chat. Scoring is the same as for trivia. |
-| `variety_mob_bounty` | `atm10` | Kill different kinds of mobs. The bounty target is worth triple. |
-| `precision_craft` | `atm10` | Craft or brew the listed items. The fastest players get bonus points. |
-| `type_catch_contest` | `allthemons` | Catch different Pokémon species of the given type. High IVs and shinies give bonus points. |
-| `battle_blitz` | `allthemons` | Win Pokémon battles. Higher-level opponents are worth more. |
-| `apricorn_harvest` | `allthemons` | Harvest apricorns or berries. |
+The old file must be valid. If it has an error, the server stops with the reason in the log and no new file is written.
+Fix the old file and start again.
+
+To repeat the conversion, delete `config/betterevents-settings.json` and run `/event reload`. This throws away every change
+you made in the new file.
+
+### Going back to 1.0.0
+
+Stop the server, put the 1.0.0 jar back in place of the new one, and start the server. Version 1.0.0 reads its own
+`config/betterevents.json`, which still has your old settings, so you do not have to restore anything.
+
+- Changes you made in `betterevents-settings.json` do not go back with you. The file can stay where it is: 1.0.0 ignores
+  it, and a later update to 1.1.0 uses it again instead of converting the old file.
+- Version 1.0.0 does not know about [waiting rewards](#when-a-reward-comes-later) and does not pay them. Leave
+  `pending-rewards.json` in the world folder: once 1.1.0 is back, players still get them when they join.
+- Stopping the server during an event also leaves its rewards waiting. Run `/event stop` first, so players who are online
+  are paid before you go back.
 
 ## Optional mods
 
@@ -201,8 +333,15 @@ Better-Events runs without these. It detects them when they are installed on the
 | Cobblemon 1.7.0 or newer | Needed for the three `allthemons` events |
 | [SimpleEconomy](https://github.com/sennecools/SimpleEconomy) 2.0.0 or newer | Pays the `coins` rewards |
 | [Better-Leveling](https://github.com/sennecools/Better-Leveling) | Gives the `xp` rewards |
+| [Better-UI](https://github.com/sennecools/Better-UI) 3.3.0 or newer | `/event` opens an Events tab. Version 3.5.0 adds your progress, a checklist and an answer box. Needed on the server and on the player's client. |
+| [Better-Discord-Link](https://github.com/sennecools/Better-Discord-Link) 1.1.1 | Messages from Discord or a linked server that give the answer away are not shown in game. This includes edits, replies and file names. |
+| [Better-Map](https://github.com/sennecools/Better-Map) 1.0.0 | Messages from the web map that give the answer away are refused, also when they reply to one |
 
-Without SimpleEconomy or Better-Leveling, `coins` or `xp` are skipped and players still get their items.
+Without SimpleEconomy or Better-Leveling, `coins` or `xp` are skipped and players still get their items. Players without
+Better-UI can take part in everything through chat and the boss bar.
+
+The checks for Better-Discord-Link and Better-Map are made for the versions in the table. Another version may work
+differently inside, so test them with a trivia round after you update one of those mods.
 
 ## Build from source
 

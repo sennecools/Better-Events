@@ -3,9 +3,12 @@ package com.betterevents;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.betterevents.Round.Attempt;
+import com.betterevents.Round.Verdict;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
@@ -22,6 +25,11 @@ class RoundTest {
     private static final UUID C = new UUID(0, 3);
     private static final UUID D = new UUID(0, 4);
     private static final List<String> PROFILES = List.of("vanilla", "atm10", "allthemons");
+    private static final List<EventType> QUIZZES = List.of(EventType.TRIVIA, EventType.WORD_SCRAMBLE);
+    private static final List<EventType> LISTS =
+            List.of(EventType.SCAVENGER_HUNT, EventType.PRECISION_CRAFT, EventType.VARIETY_MOB_BOUNTY);
+    private static final List<EventType> POINTS = List.of(
+            EventType.FISHING_DERBY, EventType.TYPE_CATCH_CONTEST, EventType.BATTLE_BLITZ, EventType.APRICORN_HARVEST);
 
     private static String profileFor(EventType type) {
         return PROFILES.stream().filter(type::allowed).findFirst().orElseThrow();
@@ -35,6 +43,19 @@ class RoundTest {
         return new Round(type, profileFor(type), 1_000, 2_000, new Random(seed));
     }
 
+    private static Round pointsRound(EventType type, int goal) {
+        return new Round(type, profileFor(type), 1_000, 2_000, new Random(42), goal);
+    }
+
+    private static int complete(Round round, UUID id, String name, String target) {
+        return switch (round.type()) {
+            case SCAVENGER_HUNT -> round.submit(id, name, target);
+            case PRECISION_CRAFT -> round.craft(id, name, target);
+            case VARIETY_MOB_BOUNTY -> round.kill(id, name, target);
+            default -> throw new IllegalArgumentException(round.type().id());
+        };
+    }
+
     private static String sorted(String text) {
         char[] letters = text.toLowerCase(Locale.ROOT).toCharArray();
         Arrays.sort(letters);
@@ -44,7 +65,7 @@ class RoundTest {
     private static String answerTo(Round round, String profile) {
         if (round.type() == EventType.TRIVIA) {
             return RoundContent.questions(profile).stream().filter(question -> question.text().equals(round.prompt()))
-                    .findFirst().orElseThrow().answers().iterator().next();
+                    .findFirst().orElseThrow().answers().getFirst();
         }
         String scrambled = round.prompt().substring(round.prompt().lastIndexOf(' ') + 1);
         return RoundContent.words(profile).stream().filter(word -> sorted(word).equals(sorted(scrambled))).findFirst().orElseThrow();
@@ -84,6 +105,7 @@ class RoundTest {
             assertEquals(0, round.total());
         }
         assertThrows(IllegalArgumentException.class, () -> new Round(EventType.TRIVIA, "atm10", 2, 2, new Random(1)));
+        assertThrows(IllegalArgumentException.class, () -> pointsRound(EventType.FISHING_DERBY, 0));
     }
 
     @Test
@@ -99,8 +121,9 @@ class RoundTest {
         for (EventType type : EventType.values()) {
             Round round = round(type);
             String target = round.targets().isEmpty() ? "minecraft:dirt" : round.targets().getFirst();
-            if (type != EventType.TRIVIA && type != EventType.WORD_SCRAMBLE) {
-                assertEquals(0, round.answer(A, "A", "12"));
+            if (!QUIZZES.contains(type)) {
+                assertEquals(Verdict.WRONG, round.answer(A, "A", "12"));
+                assertNull(round.lastAttempt(A));
             }
             if (type != EventType.SCAVENGER_HUNT) {
                 assertEquals(0, round.submit(A, "A", target));
@@ -142,22 +165,44 @@ class RoundTest {
     }
 
     @Test
-    void huntScoresEachItemOncePerPlayerWithSpeedBonus() {
-        Round round = round(EventType.SCAVENGER_HUNT);
-        String item = round.targets().getFirst();
-        assertEquals(15, round.submit(A, "A", item));
-        assertEquals(0, round.submit(A, "A", item));
-        assertEquals(13, round.submit(B, "B", item));
-        assertEquals(11, round.submit(C, "C", item));
-        assertEquals(10, round.submit(D, "D", item));
-        assertEquals(15, round.submit(D, "D", round.targets().get(1)));
-        assertEquals(0, round.submit(A, "A", "minecraft:dirt"));
-        assertEquals(25, round.score(D));
-        assertEquals(64, round.total());
+    void listsScoreEachTargetOncePerPlayerWithoutSpeedBonus() {
+        for (EventType type : LISTS) {
+            Round round = round(type);
+            String target = round.targets().getFirst();
+            for (UUID id : List.of(A, B, C, D)) {
+                assertEquals(10, complete(round, id, "P", target), type.id());
+                assertEquals(0, complete(round, id, "P", target), type.id());
+                assertEquals(10, round.score(id));
+                assertEquals(1, round.progress(id));
+            }
+            assertEquals(0, complete(round, A, "A", "minecraft:dirt"));
+            assertEquals(40, round.total());
+        }
     }
 
     @Test
-    void craftIncludesBrewingAndScoresLikeCompletions() {
+    void listGoalIsReachedOnlyWithEveryTarget() {
+        for (EventType type : LISTS) {
+            Round round = round(type);
+            List<String> targets = round.targets();
+            assertEquals(targets.size(), round.goal());
+            for (int i = 0; i < targets.size(); i++) {
+                assertFalse(round.reached(A), type.id());
+                assertFalse(round.done(A, targets.get(i)));
+                complete(round, A, "A", targets.get(i));
+                assertTrue(round.done(A, targets.get(i)));
+                assertEquals(i + 1, round.progress(A));
+            }
+            assertTrue(round.reached(A), type.id());
+            assertEquals(targets.size() * 10, round.score(A));
+            assertFalse(round.done(A, "minecraft:dirt"));
+            assertFalse(round.done(B, targets.getFirst()));
+            assertFalse(round.reached(B));
+        }
+    }
+
+    @Test
+    void craftPicksFourItemsAndBrewing() {
         for (int seed = 0; seed < 50; seed++) {
             List<String> targets = round(EventType.PRECISION_CRAFT, seed).targets();
             assertEquals(5, targets.size());
@@ -165,37 +210,99 @@ class RoundTest {
             assertTrue(targets.contains("minecraft:strong_healing"));
         }
         Round round = round(EventType.PRECISION_CRAFT);
-        assertEquals(15, round.craft(A, "A", "minecraft:strong_healing"));
-        assertEquals(0, round.craft(A, "A", "minecraft:strong_healing"));
-        assertEquals(13, round.craft(B, "B", "minecraft:strong_healing"));
-        assertEquals(0, round.craft(B, "B", "minecraft:healing"));
+        assertEquals(10, round.craft(A, "A", "minecraft:strong_healing"));
+        assertEquals(0, round.craft(A, "A", "minecraft:healing"));
     }
 
     @Test
-    void quizRewardsFirstThreeDistinctPlayers() {
-        for (EventType type : List.of(EventType.TRIVIA, EventType.WORD_SCRAMBLE)) {
+    void everyRightQuizAnswerScoresTheSameWithoutAWinnerLimit() {
+        for (EventType type : QUIZZES) {
             for (String profile : PROFILES) {
                 Round round = new Round(type, profile, 1, 2, new Random(5));
                 String answer = answerTo(round, profile);
                 assertTrue(round.targets().isEmpty());
-                assertEquals(0, round.answer(A, "A", "definitely wrong"));
-                assertEquals(10, round.answer(A, "A", "  " + answer.toUpperCase(Locale.ROOT) + "! "));
-                assertEquals(0, round.answer(A, "A", answer));
-                assertEquals(6, round.answer(B, "B", answer));
-                assertEquals(3, round.answer(C, "C", answer));
-                assertEquals(0, round.answer(D, "D", answer));
-                assertEquals(0, round.rank(D));
-                assertEquals(3, round.standings().size());
+                assertEquals(1, round.goal());
+                for (int player = 1; player <= 25; player++) {
+                    UUID id = new UUID(1, player);
+                    assertFalse(round.reached(id));
+                    assertEquals(Verdict.RIGHT, round.answer(id, "P" + player, "  " + answer.toUpperCase(Locale.ROOT) + "! "));
+                    assertEquals(10, round.score(id));
+                    assertEquals(1, round.progress(id));
+                    assertTrue(round.reached(id));
+                    assertEquals(player, round.rank(id));
+                }
+                assertEquals(25, round.standings().size());
+                assertEquals(250, round.total());
             }
         }
+    }
+
+    @Test
+    void quizCountsTriesButScoresEachPlayerOnce() {
+        for (EventType type : QUIZZES) {
+            Round round = round(type);
+            String answer = answerTo(round, profileFor(type));
+            assertNull(round.lastAttempt(A));
+            assertEquals(Verdict.WRONG, round.answer(A, "A", "definitely wrong"));
+            assertEquals(Verdict.WRONG, round.answer(A, "A", "definitely wrong"));
+            assertEquals(new Attempt(Verdict.WRONG, 2), round.lastAttempt(A));
+            assertTrue(round.standings().isEmpty());
+            assertEquals(0, round.rank(A));
+            assertEquals(0, round.progress(A));
+
+            assertEquals(Verdict.RIGHT, round.answer(A, "A", answer));
+            assertEquals(new Attempt(Verdict.RIGHT, 3), round.lastAttempt(A));
+            assertEquals(Verdict.ALREADY, round.answer(A, "A", answer));
+            assertEquals(Verdict.ALREADY, round.answer(A, "A", "definitely wrong"));
+            assertEquals(new Attempt(Verdict.ALREADY, 5), round.lastAttempt(A));
+            assertEquals(10, round.score(A));
+            assertEquals(10, round.total());
+            assertNull(round.lastAttempt(B));
+        }
+    }
+
+    @Test
+    void solutionIsOnlyKnownToTheFilterAndSolution() {
+        for (EventType type : QUIZZES) {
+            for (int seed = 0; seed < 50; seed++) {
+                Round round = round(type, seed);
+                String answer = answerTo(round, profileFor(type));
+                round.answer(A, "A", answer);
+                assertEquals(answer, round.solution());
+                assertTrue(round.filter().conceals(answer));
+                assertTrue(round.targets().isEmpty());
+                if (type == EventType.WORD_SCRAMBLE) {
+                    for (Object shown : List.of(round, round.prompt(), round.standings(), round.lastAttempt(A))) {
+                        assertFalse(shown.toString().toLowerCase(Locale.ROOT).contains(answer), shown.toString());
+                    }
+                }
+            }
+        }
+        for (EventType type : EventType.values()) {
+            if (!QUIZZES.contains(type)) {
+                assertNull(round(type).solution());
+                assertEquals(AnswerFilter.NONE, round(type).filter());
+            }
+        }
+    }
+
+    @Test
+    void onlyTheWordRoundFiltersSameLetters() {
+        Round word = round(EventType.WORD_SCRAMBLE);
+        String scrambled = word.prompt().substring(word.prompt().lastIndexOf(' ') + 1);
+        assertTrue(word.filter().scrambles(scrambled));
+        assertEquals(Verdict.WRONG, word.answer(A, "A", scrambled));
+        Round trivia = round(EventType.TRIVIA);
+        assertFalse(trivia.filter().scrambles(new StringBuilder(trivia.solution()).reverse().toString()));
     }
 
     @Test
     void quizContentIsProfileSpecificAndReachable() {
         for (String profile : PROFILES) {
             for (RoundContent.Question question : RoundContent.questions(profile)) {
+                AnswerFilter filter = new AnswerFilter(question.answers(), false);
                 for (String answer : question.answers()) {
-                    assertTrue(question.accepts(answer), question.text() + " -> " + answer);
+                    assertTrue(filter.accepts(answer), question.text() + " -> " + answer);
                 }
             }
         }
@@ -203,8 +310,6 @@ class RoundTest {
         assertTrue(RoundContent.questions("ATM10").size() > RoundContent.questions("vanilla").size());
         assertTrue(RoundContent.words("atm10").contains("allthemodium"));
         assertFalse(RoundContent.words("allthemons").contains("allthemodium"));
-        assertEquals("nether", RoundContent.normalize("The Nether!"));
-        assertEquals("poke ball", RoundContent.normalize("a  Poké-Ball"));
     }
 
     @Test
@@ -222,7 +327,7 @@ class RoundTest {
             }
         }
         for (int seed = 0; seed < 20; seed++) {
-            assertEquals("Unscramble this word: BA", RoundContent.scramble("ab", new Random(seed)).text());
+            assertEquals("Unscramble BA", RoundContent.scramble("ab", new Random(seed)).text());
         }
     }
 
@@ -241,18 +346,64 @@ class RoundTest {
     }
 
     @Test
-    void bountyScoresUniqueMobsAndTriplesTheTarget() {
+    void bountyListsThreeCommonMobsAndOneRareMob() {
+        for (int seed = 0; seed < 50; seed++) {
+            List<String> targets = round(EventType.VARIETY_MOB_BOUNTY, seed).targets();
+            assertEquals(4, Set.copyOf(targets).size());
+            assertEquals(3, targets.stream().filter(RoundContent.COMMON_MOBS::contains).count());
+            assertEquals(1, targets.stream().filter(RoundContent.RARE_MOBS::contains).count());
+        }
         Round round = round(EventType.VARIETY_MOB_BOUNTY);
-        assertEquals(1, round.targets().size());
-        String target = round.targets().getFirst();
-        assertEquals(3, round.kill(A, "A", target));
-        assertEquals(0, round.kill(A, "A", target));
-        assertEquals(1, round.kill(A, "A", "allthemodium:piglich"));
-        assertEquals(0, round.kill(A, "A", "allthemodium:piglich"));
-        assertEquals(3, round.kill(B, "B", target));
-        assertEquals(0, round.kill(C, "C", "minecraft:player"));
-        assertEquals(0, round.kill(C, "C", "minecraft:armor_stand"));
-        assertEquals(0, round.rank(C));
+        for (String other : List.of("allthemodium:piglich", "minecraft:player", "minecraft:armor_stand")) {
+            assertEquals(0, round.kill(A, "A", other));
+        }
+        assertTrue(round.standings().isEmpty());
+    }
+
+    @Test
+    void pointsGoalIsReachedAtTheConfiguredScore() {
+        for (EventType type : POINTS) {
+            assertEquals(7, pointsRound(type, 7).goal());
+            assertTrue(pointsRound(type, 7).prompt().contains(" 7 points"), type.id());
+            assertEquals(Config.defaults().pointsGoal(type), round(type).goal());
+        }
+        for (EventType type : QUIZZES) {
+            assertEquals(1, pointsRound(type, 7).goal());
+        }
+        for (EventType type : LISTS) {
+            Round round = pointsRound(type, 100);
+            assertEquals(round.targets().size(), round.goal());
+        }
+
+        Round fishing = pointsRound(EventType.FISHING_DERBY, 10);
+        fishing.fish(A, "A", 0, 0, 0, 0, 0, false);
+        assertFalse(fishing.reached(A));
+        fishing.fish(A, "A", 1, 0, 0, 0, 0, false);
+        assertTrue(fishing.reached(A));
+
+        Round catching = pointsRound(EventType.TYPE_CATCH_CONTEST, 20);
+        String wanted = catching.targets().getFirst();
+        catching.capture(A, "A", "one", Set.of(wanted), 0, false);
+        catching.capture(A, "A", "one", Set.of(wanted), 0, false);
+        assertFalse(catching.reached(A));
+        assertFalse(catching.done(A, wanted));
+        catching.capture(A, "A", "two", Set.of(wanted), 0, false);
+        assertTrue(catching.reached(A));
+
+        Round battles = pointsRound(EventType.BATTLE_BLITZ, 10);
+        battles.battle(A, "A", 50, 50);
+        assertFalse(battles.reached(A));
+        battles.battle(A, "A", 50, 60);
+        assertTrue(battles.reached(A));
+        assertEquals(20, battles.progress(A));
+
+        Round harvest = pointsRound(EventType.APRICORN_HARVEST, 2);
+        harvest.harvest(A, "A");
+        assertFalse(harvest.reached(A));
+        harvest.harvest(A, "A");
+        assertTrue(harvest.reached(A));
+        assertFalse(harvest.reached(B));
+        assertEquals(0, harvest.progress(B));
     }
 
     @Test

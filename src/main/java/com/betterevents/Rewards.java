@@ -2,21 +2,27 @@ package com.betterevents;
 
 import com.betterevents.Config.Reward;
 import com.betterevents.Config.Table;
+import com.betterevents.PendingRewards.Debt;
 import com.mojang.logging.LogUtils;
+import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSource;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.TextColor;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.TickTask;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.storage.LevelResource;
 import net.neoforged.fml.ModList;
+import net.neoforged.neoforge.items.IItemHandler;
 import net.neoforged.neoforge.items.ItemHandlerHelper;
+import net.neoforged.neoforge.items.wrapper.PlayerMainInvWrapper;
 import org.slf4j.Logger;
 
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -27,43 +33,62 @@ import java.util.regex.Pattern;
 public final class Rewards {
 
     private static final Logger LOGGER = LogUtils.getLogger();
+    private static final String PENDING_FILE = "data/betterevents/pending-rewards.json";
+
+    private static MinecraftServer pendingOwner;
+    private static PendingRewards pending;
 
     private Rewards() {
     }
 
-    /** Call once per finished round, on the server thread. */
+    /** Call once per finished round, on the server thread; while the server stops the rewards are only saved. */
     public static void pay(MinecraftServer server, Config config, Round round) {
-        List<Round.Entry> scorers = scorers(round.standings());
-        Map<UUID, Reward> payouts = payouts(config.activeRewards(), scorers,
-                communityGoalMet(config.communityGoal(), round.total()));
-        Optional<Economy> economy = Economy.find();
-        boolean leveling = ModList.get().isLoaded("betterleveling");
-        for (Round.Entry scorer : scorers) {
-            Reward reward = payouts.get(scorer.id());
-            giveItems(server, scorer, reward.items());
-            if (reward.coins() > 0) {
-                economy.ifPresent(coins -> giveCoins(server, coins, round, scorer, reward.coins()));
+        boolean coins = ModList.get().isLoaded("simpleeconomy");
+        boolean xp = ModList.get().isLoaded("betterleveling");
+        Map<String, Debt> owed = new LinkedHashMap<>();
+        payouts(config, round).forEach((player, reward) -> {
+            Debt debt = new Debt(player, round.type().id(), coins ? reward.coins() : 0, xp ? reward.xp() : 0, false,
+                    registered(reward.items()));
+            if (!debt.settled()) {
+                owed.put(depositKey(round, player), debt);
             }
-            if (leveling && reward.xp() > 0) {
-                giveXp(server, scorer, reward.xp());
-            }
+        });
+        PendingRewards rewards = pending(server);
+        rewards.add(owed);
+        rewards.settleAll(new ServerCashier(server));
+    }
+
+    /** Pays what the player still gets from earlier events. Safe to call at any time on the server thread. */
+    public static void deliverPending(ServerPlayer player) {
+        try {
+            pending(player.server).settle(player.getUUID(), new ServerCashier(player.server));
+        } catch (RuntimeException e) {
+            LOGGER.error("Could not deliver the pending event rewards of {}", player.getScoreboardName(), e);
         }
     }
 
-    static List<Round.Entry> scorers(List<Round.Entry> standings) {
-        return standings.stream().filter(entry -> entry.points() >= 1).toList();
+    private static PendingRewards pending(MinecraftServer server) {
+        if (pendingOwner != server) {
+            pending = PendingRewards.load(server.getWorldPath(LevelResource.ROOT).resolve(PENDING_FILE));
+            pendingOwner = server;
+        }
+        return pending;
     }
 
     static boolean communityGoalMet(int goal, int total) {
         return goal > 0 && total >= goal;
     }
 
-    static Map<UUID, Reward> payouts(Table table, List<Round.Entry> scorers, boolean communityGoalMet) {
-        List<Reward> places = List.of(table.first(), table.second(), table.third());
+    static Map<UUID, Reward> payouts(Config config, Round round) {
+        Table table = config.activeRewards();
+        Reward goal = config.goalReward(round.type());
+        boolean community = communityGoalMet(config.communityGoal(), round.total());
         Map<UUID, Reward> payouts = new LinkedHashMap<>();
-        for (int index = 0; index < scorers.size(); index++) {
-            Reward reward = index < places.size() ? plus(table.participation(), places.get(index)) : table.participation();
-            payouts.put(scorers.get(index).id(), communityGoalMet ? plus(reward, table.communityGoal()) : reward);
+        for (Round.Entry entry : round.standings()) {
+            if (entry.points() >= 1) {
+                Reward reward = round.reached(entry.id()) ? goal : table.participation();
+                payouts.put(entry.id(), community ? plus(reward, table.communityGoal()) : reward);
+            }
         }
         return payouts;
     }
@@ -74,72 +99,136 @@ public final class Rewards {
         return new Reward(left.coins() + right.coins(), left.xp() + right.xp(), items);
     }
 
-    private static void giveItems(MinecraftServer server, Round.Entry scorer, Map<String, Integer> items) {
-        ServerPlayer player = server.getPlayerList().getPlayer(scorer.id());
-        if (player == null) {
-            if (!items.isEmpty()) {
-                LOGGER.warn("{} is offline and did not receive event items {}", scorer.name(), items);
-            }
-            return;
-        }
-        items.forEach((id, count) -> {
-            Optional<Item> item = BuiltInRegistries.ITEM.getOptional(ResourceLocation.parse(id));
-            if (item.isEmpty()) {
-                LOGGER.warn("Event reward item {} does not exist, check the reward table", id);
-                return;
-            }
-            int stackSize = item.get().getDefaultMaxStackSize();
-            for (int left = count; left > 0; left -= stackSize) {
-                give(player, new ItemStack(item.get(), Math.min(left, stackSize)));
-            }
-        });
-    }
-
-    private static void give(ServerPlayer player, ItemStack stack) {
-        // The inventory of a player on the death screen is discarded on respawn.
-        if (player.isAlive()) {
-            ItemHandlerHelper.giveItemToPlayer(player, stack);
-        } else {
-            player.spawnAtLocation(stack);
-        }
-    }
-
-    private static void giveCoins(MinecraftServer server, Economy economy, Round round, Round.Entry scorer, long coins) {
-        economy.deposit(scorer.id(), coins, "Better-Events " + round.type().id(), depositKey(round, scorer.id()))
-                .whenComplete((paid, error) -> {
-                    if (error != null) {
-                        LOGGER.error("Could not pay {} event coins to {}", coins, scorer.name(), error);
-                        return;
-                    }
-                    server.execute(() -> {
-                        ServerPlayer player = server.getPlayerList().getPlayer(scorer.id());
-                        if (player != null) {
-                            player.sendSystemMessage(Component.literal("Event reward: " + paid));
-                        }
-                    });
-                });
-    }
-
-    private static String depositKey(Round round, UUID player) {
+    static String depositKey(Round round, UUID player) {
         return "betterevents:" + round.startMillis() + ":" + round.type().id() + ":" + player;
     }
 
-    // Better-Leveling's public API is read-only; this admin command is its supported way to grant XP.
-    private static void giveXp(MinecraftServer server, Round.Entry scorer, long xp) {
-        server.getCommands().performPrefixedCommand(
-                server.createCommandSourceStack().withSource(new FailureLog(scorer.name())),
-                "leveladmin addxp " + scorer.name() + " " + xp);
+    private static Map<String, Integer> registered(Map<String, Integer> items) {
+        Map<String, Integer> known = new LinkedHashMap<>(items);
+        known.keySet().removeIf(id -> {
+            boolean missing = item(id).isEmpty();
+            if (missing) {
+                LOGGER.warn("Event reward item {} does not exist, check the reward table", id);
+            }
+            return missing;
+        });
+        return known;
     }
 
-    private record FailureLog(String player) implements CommandSource {
+    private static Optional<Item> item(String id) {
+        return Optional.ofNullable(ResourceLocation.tryParse(id)).flatMap(BuiltInRegistries.ITEM::getOptional);
+    }
+
+    /** Returns the items that did not fit; nothing is dropped into the world. */
+    static Map<String, Integer> insert(IItemHandler inventory, Map<String, Integer> items) {
+        Map<String, Integer> left = new LinkedHashMap<>();
+        items.forEach((id, count) -> {
+            int rest = item(id).map(item -> insert(inventory, item, count)).orElse(count);
+            if (rest > 0) {
+                left.put(id, rest);
+            }
+        });
+        return left;
+    }
+
+    private static int insert(IItemHandler inventory, Item item, int count) {
+        int left = count;
+        int refused = 0;
+        while (left > 0 && refused == 0) {
+            int size = Math.min(left, item.getDefaultMaxStackSize());
+            refused = ItemHandlerHelper.insertItemStacked(inventory, new ItemStack(item, size), false).getCount();
+            left -= size - refused;
+        }
+        return left;
+    }
+
+    static Map<String, Integer> minus(Map<String, Integer> items, Map<String, Integer> left) {
+        Map<String, Integer> given = new LinkedHashMap<>(items);
+        left.forEach((id, count) -> given.merge(id, -count, (all, rest) -> all + rest == 0 ? null : all + rest));
+        return given;
+    }
+
+    private record ServerCashier(MinecraftServer server) implements PendingRewards.Cashier {
+        @Override
+        public boolean open() {
+            return server.isRunning();
+        }
+
+        @Override
+        public boolean online(UUID player) {
+            return server.getPlayerList().getPlayer(player) != null;
+        }
+
+        @Override
+        public CompletableFuture<?> payCoins(UUID player, long coins, String event, String key) {
+            CompletableFuture<String> deposit;
+            try {
+                deposit = Economy.connect().deposit(player, coins, "Better-Events " + event, key);
+            } catch (IllegalStateException e) {
+                return CompletableFuture.failedFuture(e);
+            }
+            deposit.thenAccept(paid -> tell(player, "Event reward: " + paid));
+            return deposit;
+        }
+
+        // Better-Leveling's public API is read-only; this admin command is its supported way to grant XP.
+        @Override
+        public CompletableFuture<?> payXp(UUID player, long xp) {
+            CompletableFuture<Void> answer = new CompletableFuture<>();
+            String name = server.getPlayerList().getPlayer(player).getScoreboardName();
+            server.getCommands().performPrefixedCommand(
+                    server.createCommandSourceStack().withSource(new CommandAnswer(answer)),
+                    "leveladmin addxp " + name + " " + xp);
+            return answer;
+        }
+
+        @Override
+        public Map<String, Integer> giveItems(UUID id, Map<String, Integer> items) {
+            ServerPlayer player = server.getPlayerList().getPlayer(id);
+            // The inventory of a player on the death screen is discarded on respawn.
+            boolean alive = player.isAlive();
+            Map<String, Integer> left = alive ? insert(new PlayerMainInvWrapper(player.getInventory()), items) : items;
+            tellItems(id, "Event reward: ", minus(items, left), "");
+            tellItems(id, "Event reward kept for you: ", left, alive
+                    ? ". Make room in your inventory. You get it when you join again or when the next event ends."
+                    : ". You get it when you respawn.");
+            return left;
+        }
+
+        private void tellItems(UUID player, String before, Map<String, Integer> items, String after) {
+            String text = EventText.reward(new Reward(0, 0, items), mod -> false);
+            if (!text.isEmpty()) {
+                tell(player, before + text + after);
+            }
+        }
+
+        // Queued, so it runs on the server thread and after the results of the event.
+        private void tell(UUID id, String text) {
+            server.tell(new TickTask(server.getTickCount(), () -> {
+                ServerPlayer player = server.getPlayerList().getPlayer(id);
+                if (player != null) {
+                    player.sendSystemMessage(Component.literal(text));
+                }
+            }));
+        }
+    }
+
+    /** The answer of a command that can finish later; vanilla sends a failure in red and a success without colour. */
+    record CommandAnswer(CompletableFuture<Void> answer) implements CommandSource {
+        private static final TextColor FAILURE = TextColor.fromLegacyFormat(ChatFormatting.RED);
+
         @Override
         public void sendSystemMessage(Component message) {
-            LOGGER.error("Could not give event XP to {}: {}", player, message.getString());
+            if (FAILURE.equals(message.getStyle().getColor())) {
+                answer.completeExceptionally(new IllegalStateException(message.getString()));
+            } else {
+                answer.complete(null);
+            }
         }
 
         @Override
         public boolean acceptsSuccess() {
-            return false;
+            return true;
         }
 
         @Override
@@ -157,20 +246,16 @@ public final class Rewards {
         private static final String API = "com.simpleeconomy.api.SimpleEconomyAPI";
         private static final Pattern SMALLEST_UNIT = Pattern.compile("(?<![0-9.,])(?:0\\.(0{0,5}1)|1)(?![0-9.,])");
 
-        static Optional<Economy> find() {
+        static Economy connect() {
             if (!ModList.get().isLoaded("simpleeconomy")) {
-                return Optional.empty();
+                throw new IllegalStateException("SimpleEconomy is not installed");
             }
             try {
                 Class<?> type = Class.forName(API);
                 Optional<?> api = (Optional<?>) type.getMethod("getIfAvailable").invoke(null);
-                if (api.isEmpty()) {
-                    LOGGER.error("SimpleEconomy is not running, no event coins were paid");
-                }
-                return api.map(running -> new Economy(type, running));
+                return new Economy(type, api.orElseThrow(() -> new IllegalStateException("SimpleEconomy is not running")));
             } catch (ReflectiveOperationException | LinkageError e) {
-                LOGGER.error("Incompatible SimpleEconomy API, no event coins were paid", e);
-                return Optional.empty();
+                throw new IllegalStateException("incompatible SimpleEconomy API", e);
             }
         }
 
