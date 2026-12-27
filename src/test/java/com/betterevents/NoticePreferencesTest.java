@@ -6,7 +6,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mojang.authlib.GameProfile;
+import com.mojang.brigadier.CommandDispatcher;
 import io.netty.channel.embedded.EmbeddedChannel;
+import java.lang.reflect.Field;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -16,7 +18,9 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
+import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.gametest.framework.GameTestServer;
 import net.minecraft.gametest.framework.TestFunction;
 import net.minecraft.network.Connection;
@@ -27,10 +31,13 @@ import net.minecraft.network.protocol.game.ClientboundBundlePacket;
 import net.minecraft.network.protocol.game.ClientboundSetTitleTextPacket;
 import net.minecraft.network.protocol.game.ClientboundSoundPacket;
 import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.server.packs.repository.ServerPacksSource;
 import net.minecraft.world.BossEvent;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.storage.LevelStorageSource;
 import net.neoforged.neoforge.server.ServerLifecycleHooks;
 import org.junit.jupiter.api.AfterAll;
@@ -262,6 +269,51 @@ class NoticePreferencesTest {
         start();
         presentation.feedback(player, 10);
         assertEquals(List.of("progress", "sound"), received());
+    }
+
+    @Test
+    void handedInItemsAreConfirmedOnceWithProgressLines() throws Exception {
+        handInTwoItems(List.of("chat", "title", "sound", "bar on"));
+    }
+
+    @Test
+    void handedInItemsAreConfirmedOnceWithoutProgressLines() throws Exception {
+        choose(NoticePreferences.PROGRESS, false);
+        handInTwoItems(List.of("chat", "title", "sound", "bar on"));
+    }
+
+    @Test
+    void handedInItemsAreConfirmedOnceInQuietMode() throws Exception {
+        FakeNotices.quiet = true;
+        handInTwoItems(List.of());
+    }
+
+    private void handInTwoItems(List<String> announced) throws Exception {
+        Controller controller = new Controller(server, Config.defaults());
+        Field host = Controller.class.getDeclaredField("host");
+        host.setAccessible(true);
+        Field shown = host.get(controller).getClass().getDeclaredField("presentation");
+        shown.setAccessible(true);
+        shown.set(host.get(controller), presentation);
+        CommandDispatcher<CommandSourceStack> commands = new CommandDispatcher<>();
+        EventCommands.register(commands, () -> controller, serverDir);
+
+        received();
+        assertEquals(Controller.Start.STARTED, controller.start(EventType.SCAVENGER_HUNT));
+        assertEquals(announced, received());
+        List<Item> wanted = controller.current().targets().stream().limit(2)
+            .map(id -> BuiltInRegistries.ITEM.get(ResourceLocation.parse(id))).toList();
+        for (int slot = 0; slot < wanted.size(); slot++) {
+            player.getInventory().setItem(slot, new ItemStack(wanted.get(slot), 2));
+        }
+
+        assertEquals(20, commands.execute("event submit", player.createCommandSourceStack()));
+        assertEquals(List.of("progress", "sound"), received());
+        assertEquals(List.of(1, 1), wanted.stream().map(player.getInventory()::countItem).toList());
+
+        assertEquals(0, commands.execute("event submit", player.createCommandSourceStack()));
+        assertEquals(List.of("chat"), received());
+        assertEquals(List.of(1, 1), wanted.stream().map(player.getInventory()::countItem).toList());
     }
 
     @Test

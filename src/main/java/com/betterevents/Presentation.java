@@ -137,13 +137,17 @@ public final class Presentation {
         if (round == null || points <= 0) {
             return;
         }
-        // A quiz point answers the player's own message, so that one always arrives.
-        if (round.type().flash() || notices.wants(player, NoticePreferences.PROGRESS, true)) {
+        if (answersPlayer(round.type()) || notices.wants(player, NoticePreferences.PROGRESS, true)) {
             player.displayClientMessage(Component.literal(feedbackText(round, player.getUUID(), points))
                 .withStyle(ChatFormatting.GREEN), true);
             player.playNotifySound(SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.MASTER, 0.35F, 1.4F);
         }
         refreshBar(player);
+    }
+
+    // Points here only come from a quiz answer or /event submit, which takes items, so they are always confirmed.
+    private static boolean answersPlayer(EventType type) {
+        return type.flash() || type == EventType.SCAVENGER_HUNT;
     }
 
     public void finish(Round finished, Config finishedConfig) {
