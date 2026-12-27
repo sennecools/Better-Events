@@ -16,6 +16,8 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -35,15 +37,17 @@ class RewardsTest {
             new Reward(25, 10, Map.of("minecraft:diamond", 1)),
             new Reward(50, 20, Map.of("minecraft:diamond", 3)),
             new Reward(1, 1, Map.of("minecraft:golden_carrot", 8)),
-            new Reward(1000, 0, Map.of("minecraft:diamond", 2, "minecraft:apple", 4)));
+            new Reward(1000, 0, Map.of("minecraft:diamond", 2, "minecraft:apple", 4)),
+            new Reward(500, 250, Map.of("minecraft:emerald", 5)),
+            new Reward(300, 150, Map.of("minecraft:emerald", 3)),
+            new Reward(150, 100, Map.of("minecraft:emerald", 1)));
 
     private static Config config(int communityGoal) {
-        return new Config("shared", 120, 10, 90, 2, communityGoal, 17, "", Config.defaults().goals(),
-                Map.of("shared", TABLE));
+        return new Config("shared", 120, 10, 90, 2, communityGoal, 17, "", Map.of("shared", TABLE));
     }
 
-    private static Round round(EventType type, int pointsGoal) {
-        return new Round(type, "shared", 1000, 2000, new Random(7), pointsGoal);
+    private static Round round(EventType type) {
+        return new Round(type, "shared", 1000, 2000, new Random(7));
     }
 
     private static UUID player(int id) {
@@ -56,10 +60,26 @@ class RewardsTest {
         }
     }
 
+    private static void scoreOnce(Round round, int id) {
+        UUID player = player(id);
+        String name = "player" + id;
+        switch (round.type()) {
+            case TRIVIA, WORD_SCRAMBLE -> round.answer(player, name, round.solution());
+            case SCAVENGER_HUNT -> round.submit(player, name, round.targets().getFirst());
+            case PRECISION_CRAFT -> round.craft(player, name, round.targets().getFirst());
+            case VARIETY_MOB_BOUNTY -> round.kill(player, name, round.targets().getFirst());
+            case FISHING_DERBY -> round.fish(player, name, 0, 64, 0, 0, 0, false);
+            case TYPE_CATCH_CONTEST ->
+                    round.capture(player, name, "species", Set.of(round.targets().getFirst()), 0, false);
+            case BATTLE_BLITZ -> round.battle(player, name, 50, 50);
+            case APRICORN_HARVEST -> round.harvest(player, name);
+        }
+    }
+
     @ParameterizedTest
     @EnumSource(value = EventType.class, names = {"TRIVIA", "WORD_SCRAMBLE"})
     void everyRightAnswerPaysTheSameQuizReward(EventType quiz) {
-        Round round = round(quiz, 1);
+        Round round = round(quiz);
         for (int id = 1; id <= 5; id++) {
             round.answer(player(id), "player" + id, round.solution());
         }
@@ -72,20 +92,71 @@ class RewardsTest {
         assertFalse(payouts.containsKey(player(6)));
     }
 
-    @Test
-    void theGoalPaysTheFullRewardInsteadOfParticipation() {
-        Round round = round(EventType.APRICORN_HARVEST, 3);
-        harvest(round, 1, 9);
-        harvest(round, 2, 3);
-        harvest(round, 3, 2);
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2, 3, 5})
+    void thePodiumGetsItsPrizesAndEveryOtherScorerTheTakePartReward(int players) {
+        Round round = round(EventType.APRICORN_HARVEST);
+        List<Reward> byPlace = List.of(TABLE.first(), TABLE.second(), TABLE.third(), TABLE.participation(),
+                TABLE.participation());
+        Map<UUID, Reward> expected = new HashMap<>();
+        for (int id = players; id >= 1; id--) {
+            harvest(round, id, 10 - id);
+            expected.put(player(id), byPlace.get(id - 1));
+        }
 
-        assertEquals(Map.of(player(1), TABLE.event(), player(2), TABLE.event(), player(3), TABLE.participation()),
-                Rewards.payouts(config(0), round));
+        assertEquals(expected, Rewards.payouts(config(0), round));
+    }
+
+    @Test
+    void aTieAtThirdPlaceGoesToWhoGotThereFirst() {
+        Round round = round(EventType.APRICORN_HARVEST);
+        harvest(round, 1, 5);
+        harvest(round, 2, 4);
+        harvest(round, 3, 1);
+        harvest(round, 4, 2);
+        harvest(round, 3, 1);
+
+        assertEquals(Map.of(player(1), TABLE.first(), player(2), TABLE.second(), player(4), TABLE.third(),
+                player(3), TABLE.participation()), Rewards.payouts(config(0), round));
+    }
+
+    @Test
+    void aRankingEventPaysNoCommunityBonus() {
+        Round round = round(EventType.APRICORN_HARVEST);
+        harvest(round, 1, 150);
+        harvest(round, 2, 60);
+
+        assertEquals(Map.of(player(1), TABLE.first(), player(2), TABLE.second()),
+                Rewards.payouts(config(100), round));
+    }
+
+    @ParameterizedTest
+    @EnumSource(EventType.class)
+    void whatAPlayerEarnedIsWhatIsPaid(EventType type) {
+        Round round = round(type);
+        for (int id = 1; id <= 5; id++) {
+            scoreOnce(round, id);
+        }
+        Reward takePartAndCommunity = new Reward(1001, 1, Map.of("minecraft:golden_carrot", 8, "minecraft:diamond", 2,
+                "minecraft:apple", 4));
+        Reward quizAndCommunity = new Reward(1025, 10, Map.of("minecraft:diamond", 3, "minecraft:apple", 4));
+        List<Reward> expected = switch (type.mode()) {
+            case RANKING -> List.of(TABLE.first(), TABLE.second(), TABLE.third(), TABLE.participation(),
+                    TABLE.participation());
+            case FINISH -> Collections.nCopies(5, takePartAndCommunity);
+            case ANSWER -> Collections.nCopies(5, quizAndCommunity);
+        };
+
+        Map<UUID, Reward> payouts = Rewards.payouts(config(1), round);
+
+        assertEquals(expected, List.copyOf(payouts.values()));
+        payouts.forEach((player, paid) -> assertEquals(paid, Rewards.earned(config(1), round, player)));
+        assertEquals(Reward.NONE, Rewards.earned(config(1), round, player(6)));
     }
 
     @Test
     void aFinishedListPaysTheFullReward() {
-        Round round = round(EventType.SCAVENGER_HUNT, 1);
+        Round round = round(EventType.SCAVENGER_HUNT);
         round.targets().forEach(item -> round.submit(player(1), "player1", item));
         round.submit(player(2), "player2", round.targets().getFirst());
 
@@ -95,26 +166,27 @@ class RewardsTest {
 
     @Test
     void theCommunityBonusComesOnTopForEveryScorer() {
-        Round round = round(EventType.APRICORN_HARVEST, 3);
-        harvest(round, 1, 3);
-        harvest(round, 2, 1);
+        Round round = round(EventType.SCAVENGER_HUNT);
+        round.targets().forEach(item -> round.submit(player(1), "player1", item));
+        scoreOnce(round, 2);
 
         assertEquals(Map.of(
                         player(1), new Reward(1050, 20, Map.of("minecraft:diamond", 5, "minecraft:apple", 4)),
                         player(2), new Reward(1001, 1, Map.of("minecraft:golden_carrot", 8, "minecraft:diamond", 2,
                                 "minecraft:apple", 4))),
-                Rewards.payouts(config(4), round));
-        assertEquals(TABLE.event(), Rewards.payouts(config(5), round).get(player(1)));
+                Rewards.payouts(config(round.total()), round));
+        assertEquals(TABLE.event(), Rewards.payouts(config(round.total() + 1), round).get(player(1)));
     }
 
-    @Test
-    void nobodyScoringPaysNobody() {
-        assertTrue(Rewards.payouts(config(1), round(EventType.FISHING_DERBY, 50)).isEmpty());
+    @ParameterizedTest
+    @EnumSource(EventType.class)
+    void nobodyScoringPaysNobody(EventType type) {
+        assertTrue(Rewards.payouts(config(1), round(type)).isEmpty());
     }
 
     @Test
     void theDepositKeyIsUniquePerEventAndPlayer() {
-        assertEquals("betterevents:1000:trivia:" + player(1), Rewards.depositKey(round(EventType.TRIVIA, 1), player(1)));
+        assertEquals("betterevents:1000:trivia:" + player(1), Rewards.depositKey(round(EventType.TRIVIA), player(1)));
     }
 
     @Test

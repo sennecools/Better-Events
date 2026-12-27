@@ -106,18 +106,23 @@ final class EventCommands {
             long left = current.endMillis() - controller.now();
             lines.add(Presentation.displayName(current.type()) + ", " + Presentation.countdown(left) + " left");
             lines.add(Presentation.instructions(current));
-            addReward(lines, "Reward: ", config.goalReward(current.type()));
-            if (!current.type().flash()) {
-                addReward(lines, "For taking part only: ", config.activeRewards().participation());
+            switch (current.type().mode()) {
+                case RANKING -> lines.addAll(EventText.prizes(config, ModList.get()::isLoaded));
+                case FINISH -> {
+                    addReward(lines, "Reward: ", config.goalReward(current.type()));
+                    addReward(lines, "For taking part only: ", config.activeRewards().participation());
+                }
+                case ANSWER -> addReward(lines, "Reward: ", config.goalReward(current.type()));
             }
             if (viewer != null) {
                 lines.add(progress(current, viewer));
             }
-            int goal = config.communityGoal();
+            int goal = config.communityGoal(current.type());
             if (goal > 0) {
                 lines.add("Community goal: " + current.total() + "/" + goal);
             }
-            lines.addAll(leaderboard(current, viewer));
+            // In a points event the progress line already names the viewer's place.
+            lines.addAll(leaderboard(current, current.type().mode() == EventType.Mode.RANKING ? null : viewer));
             return lines;
         }
         long wait = controller.nextStart() - controller.now();
@@ -146,21 +151,22 @@ final class EventCommands {
     }
 
     private static String progress(Round round, UUID viewer) {
-        EventType type = round.type();
-        if (type.flash()) {
-            return round.reached(viewer) ? "You got it! Reward when the round ends." : "You do not have the right answer yet.";
-        }
-        if (round.reached(viewer)) {
-            return "Goal reached! Reward when the event ends.";
-        }
-        String progress = "Your progress: " + round.progress(viewer) + "/" + round.goal() + " " + EventText.goalUnit(type);
-        if (!EventsApi.checklist(type)) {
-            return progress;
-        }
-        return progress + ". Still to do: " + round.targets().stream()
-                .filter(target -> !round.done(viewer, target))
-                .map(Presentation::targetName)
-                .collect(Collectors.joining(", "));
+        return switch (round.type().mode()) {
+            case RANKING -> "You have " + EventText.standing(round, viewer) + "." + round.ahead(viewer)
+                    .map(ahead -> " You need " + Presentation.points(ahead.points()) + " more for "
+                            + EventText.ordinal(ahead.place()) + " place.")
+                    .orElse("");
+            case FINISH -> round.reached(viewer)
+                    ? "Goal reached! Reward when the event ends."
+                    : "Your progress: " + round.progress(viewer) + "/" + round.goal() + " "
+                            + EventText.goalUnit(round.type()) + ". Still to do: " + round.targets().stream()
+                            .filter(target -> !round.done(viewer, target))
+                            .map(Presentation::targetName)
+                            .collect(Collectors.joining(", "));
+            case ANSWER -> round.reached(viewer)
+                    ? "You got it! Reward when the round ends."
+                    : "You do not have the right answer yet.";
+        };
     }
 
     private static List<String> leaderboard(Round round, UUID viewer) {

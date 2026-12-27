@@ -25,21 +25,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class LegacyConfigTest {
     private static final FileTime LONG_AGO = FileTime.fromMillis(1_700_000_000_000L);
-    private static final Reward PARTICIPATION = new Reward(50, 50, Map.of("minecraft:golden_carrot", 8));
     private static final Map<String, Table> LIVE_REWARDS = Map.of(
-            "shared", new Table(
-                    new Reward(150, 100, Map.of("minecraft:diamond", 1)),
-                    new Reward(300, 150, Map.of("minecraft:diamond", 3)),
-                    PARTICIPATION, new Reward(100, 50, Map.of("minecraft:experience_bottle", 8))),
-            "atm10", new Table(
-                    new Reward(150, 100, Map.of("allthemodium:allthemodium_nugget", 1)),
-                    new Reward(300, 150, Map.of("allthemodium:allthemodium_nugget", 3)),
-                    PARTICIPATION, new Reward(100, 50, Map.of("minecraft:diamond", 2))),
-            "allthemons", new Table(
-                    new Reward(150, 100, Map.of("cobblemon:rare_candy", 1)),
-                    new Reward(300, 150, Map.of("cobblemon:rare_candy", 3)),
-                    new Reward(50, 50, Map.of("cobblemon:poke_ball", 8)),
-                    new Reward(100, 50, Map.of("cobblemon:great_ball", 5))));
+            "shared", converted("minecraft:diamond", "minecraft:golden_carrot", "minecraft:experience_bottle", 8),
+            "atm10", converted("allthemodium:allthemodium_nugget", "minecraft:golden_carrot", "minecraft:diamond", 2),
+            "allthemons", converted("cobblemon:rare_candy", "cobblemon:poke_ball", "cobblemon:great_ball", 5));
 
     @TempDir
     Path dir;
@@ -55,6 +44,14 @@ class LegacyConfigTest {
     private Config load(String json) throws IOException {
         Files.writeString(oldFile, json);
         return Config.load(dir);
+    }
+
+    private static Table converted(String prize, String participation, String community, int count) {
+        Reward first = new Reward(500, 250, Map.of(prize, 5));
+        Reward second = new Reward(300, 150, Map.of(prize, 3));
+        Reward third = new Reward(150, 100, Map.of(prize, 1));
+        return new Table(third, second, new Reward(25, 25, Map.of(participation, 2)),
+                new Reward(100, 50, Map.of(community, count)), first, second, third);
     }
 
     private static String tier(String name, int coins, int xp, String item, int count) {
@@ -95,7 +92,7 @@ class LegacyConfigTest {
 
         Config config = Config.load(dir);
 
-        assertEquals(new Config(profile, 120, 10, 90, 2, 100, 17.0, "", Config.defaults().goals(), LIVE_REWARDS), config);
+        assertEquals(new Config(profile, 120, 10, 90, 2, 100, 17.0, "", LIVE_REWARDS), config);
         assertEquals(LIVE_REWARDS.get(profile), config.activeRewards());
         String written = Files.readString(newFile);
         assertEquals(config, Config.load(dir));
@@ -116,12 +113,29 @@ class LegacyConfigTest {
                  "rewards": {"atm10": {"first": {"coins": 9}, "second": {"coins": 8, "items": {"minecraft:dirt": 65}},
                                        "third": {"xp": 7}, "communityGoal": {"coins": 5}}}}""".formatted(webhook));
 
-        Table rewards = new Table(new Reward(0, 7, Map.of()), new Reward(8, 0, Map.of("minecraft:dirt", 65)),
-                Reward.NONE, new Reward(5, 0, Map.of()));
-        assertEquals(new Config("atm10", 45, 20, 180, 4, 0, 12.5, webhook, Config.defaults().goals(),
+        Reward second = new Reward(8, 0, Map.of("minecraft:dirt", 65));
+        Reward third = new Reward(0, 7, Map.of());
+        Table rewards = new Table(third, second, Reward.NONE, new Reward(5, 0, Map.of()),
+                new Reward(9, 0, Map.of()), second, third);
+        assertEquals(new Config("atm10", 45, 20, 180, 4, 0, 12.5, webhook,
                 Map.of("shared", LIVE_REWARDS.get("shared"), "atm10", rewards,
                         "allthemons", LIVE_REWARDS.get("allthemons"))), config);
         assertEquals(config, Config.load(dir));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"50,minecraft:golden_carrot,8,25,2", "51,minecraft:golden_carrot,8,51,8",
+            "50,minecraft:golden_carrot,9,50,9", "50,minecraft:dirt,8,50,8"})
+    void onlyTheOldDefaultForTakingPartBecomesTheNewOne(int coins, String item, int count, int newCoins, int newCount)
+            throws IOException {
+        String participation = tier("participation", coins, 50, item, count);
+        Config config = load("{\"rewards\": {\"shared\": {" + participation + "}}}");
+
+        int xp = newCoins == 25 ? 25 : 50;
+        assertEquals(new Reward(newCoins, xp, Map.of(item, newCount)), config.activeRewards().participation());
+        assertEquals(Reward.NONE, config.activeRewards().first());
+        assertEquals(config, Config.load(dir));
+        assertFalse(Files.exists(dir.resolve(Config.BACKUP)));
     }
 
     @Test

@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.random.RandomGenerator;
@@ -23,6 +24,7 @@ public final class Round {
     private static final int BATTLE_POINTS = 5;
     private static final int MAX_LEVEL_BONUS = 10;
     private static final int HARVEST_POINTS = 1;
+    private static final int PODIUM_PLACES = 3;
     private static final double MIN_MOVE = 0.05;
     private static final double MIN_TURN_DEGREES = 0.5;
 
@@ -31,7 +33,6 @@ public final class Round {
     private final long endMillis;
     private final String prompt;
     private final List<String> targets;
-    private final int goal;
     private final RoundContent.Question question;
     private final AnswerFilter filter;
     private final Map<UUID, Tally> tallies = new HashMap<>();
@@ -39,6 +40,9 @@ public final class Round {
     private long scoreSequence;
 
     public record Entry(UUID id, String name, int points) {
+    }
+
+    record Ahead(int place, int points) {
     }
 
     enum Verdict { RIGHT, ALREADY, WRONG }
@@ -66,15 +70,8 @@ public final class Round {
     }
 
     public Round(EventType type, String profile, long startMillis, long endMillis, RandomGenerator rng) {
-        this(type, profile, startMillis, endMillis, rng, Config.defaults().pointsGoal(type));
-    }
-
-    public Round(EventType type, String profile, long startMillis, long endMillis, RandomGenerator rng, int pointsGoal) {
         if (endMillis <= startMillis) {
             throw new IllegalArgumentException("Round must end after it starts");
-        }
-        if (pointsGoal < 1) {
-            throw new IllegalArgumentException("Points goal must be at least 1");
         }
         this.type = type;
         this.startMillis = startMillis;
@@ -93,22 +90,17 @@ public final class Round {
             case TYPE_CATCH_CONTEST -> List.of(RoundContent.pickOne(RoundContent.CATCH_TYPES, rng));
             default -> List.of();
         };
-        this.goal = switch (type) {
-            case TRIVIA, WORD_SCRAMBLE -> 1;
-            case SCAVENGER_HUNT, PRECISION_CRAFT, VARIETY_MOB_BOUNTY -> targets.size();
-            case FISHING_DERBY, TYPE_CATCH_CONTEST, BATTLE_BLITZ, APRICORN_HARVEST -> pointsGoal;
-        };
         this.prompt = switch (type) {
             case TRIVIA, WORD_SCRAMBLE -> question.text();
             case SCAVENGER_HUNT -> "Find and submit every listed item.";
-            case FISHING_DERBY -> "Catch fish until you have " + goal
-                    + " points. Treasure is worth extra, but move or look around between catches!";
+            case FISHING_DERBY -> "Catch fish. Most points when the time is up wins. "
+                    + "Treasure is worth extra, but move or look around between catches!";
             case VARIETY_MOB_BOUNTY -> "Defeat every mob on the list. Each one counts once.";
             case PRECISION_CRAFT -> "Craft or brew every listed item.";
-            case TYPE_CATCH_CONTEST -> "Catch different " + targets.getFirst() + "-type species until you have " + goal
-                    + " points. High IVs and shinies are worth more!";
-            case BATTLE_BLITZ -> "Win battles until you have " + goal + " points. Higher-level opponents are worth more!";
-            case APRICORN_HARVEST -> "Harvest apricorns or berries until you have " + goal + " points!";
+            case TYPE_CATCH_CONTEST -> "Catch different " + targets.getFirst() + "-type species. "
+                    + "Most points when the time is up wins. High IVs and shinies are worth more!";
+            case BATTLE_BLITZ -> "Win battles. Most points when the time is up wins. Higher-level opponents are worth more!";
+            case APRICORN_HARVEST -> "Harvest apricorns or berries. Most points when the time is up wins.";
         };
     }
 
@@ -153,24 +145,43 @@ public final class Round {
         return standings().stream().map(Entry::id).toList().indexOf(id) + 1;
     }
 
+    Optional<Ahead> ahead(UUID id) {
+        if (type.mode() != EventType.Mode.RANKING) {
+            return Optional.empty();
+        }
+        List<Entry> standings = standings();
+        int rank = rank(id);
+        if (rank == 1) {
+            return Optional.empty();
+        }
+        int place = rank == 0 ? Math.min(standings.size() + 1, PODIUM_PLACES) : rank - 1;
+        int toBeat = place > standings.size() ? 0 : standings.get(place - 1).points();
+        return Optional.of(new Ahead(place, toBeat - score(id) + 1));
+    }
+
     int goal() {
-        return goal;
+        return switch (type.mode()) {
+            case FINISH -> targets.size();
+            case ANSWER -> 1;
+            case RANKING -> throw withoutGoal();
+        };
     }
 
     int progress(UUID id) {
         Tally tally = tallies.get(id);
-        if (tally == null) {
-            return 0;
-        }
-        return switch (type) {
-            case TRIVIA, WORD_SCRAMBLE -> 1;
-            case SCAVENGER_HUNT, PRECISION_CRAFT, VARIETY_MOB_BOUNTY -> tally.claims.size();
-            case FISHING_DERBY, TYPE_CATCH_CONTEST, BATTLE_BLITZ, APRICORN_HARVEST -> tally.points;
+        return switch (type.mode()) {
+            case FINISH -> tally == null ? 0 : tally.claims.size();
+            case ANSWER -> tally == null ? 0 : 1;
+            case RANKING -> throw withoutGoal();
         };
     }
 
     boolean reached(UUID id) {
-        return progress(id) >= goal;
+        return type.mode() != EventType.Mode.RANKING && progress(id) >= goal();
+    }
+
+    private IllegalStateException withoutGoal() {
+        return new IllegalStateException("A ranking event has no goal: " + type.id());
     }
 
     boolean done(UUID id, String target) {

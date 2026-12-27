@@ -1,12 +1,10 @@
 package com.betterevents;
 
+import com.betterevents.Config.Reward;
 import com.betterevents.Config.Table;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-
-import java.util.LinkedHashMap;
-import java.util.Map;
 
 /** Reads the 1.0.0 config as strictly as 1.0.0 did. That file is never changed, so the old jar can still start. */
 final class LegacyConfig {
@@ -24,31 +22,32 @@ final class LegacyConfig {
 
     static Config convert(JsonElement file) {
         Config defaults = Config.defaults();
-        JsonObject root = Config.overlay("config", JsonParser.parseString(DEFAULTS).getAsJsonObject(), file);
-        int interval = (int) Config.amount(root, "intervalMinutes", 1, Config.MAX_INTERVAL_MINUTES);
-        int event = (int) Config.amount(root, "eventDurationMinutes", 1, interval);
-        int flash = (int) Config.amount(root, "flashDurationMinutes", 1, interval);
+        JsonObject root = Config.overlay(Config.ROOT, JsonParser.parseString(DEFAULTS).getAsJsonObject(), file,
+                Config::refuse);
+        int interval = (int) Config.amount(Config.ROOT, root, "intervalMinutes", 1, Config.MAX_INTERVAL_MINUTES);
+        int event = (int) Config.amount(Config.ROOT, root, "eventDurationMinutes", 1, interval);
+        int flash = (int) Config.amount(Config.ROOT, root, "flashDurationMinutes", 1, interval);
         return new Config(Config.string(root, "profile"), interval,
                 event == DEFAULT_EVENT_MINUTES ? defaults.eventDurationMinutes() : event,
                 flash == DEFAULT_FLASH_MINUTES ? defaults.quizDurationSeconds() : flash * 60,
                 Config.integer(root, "minPlayers"), Config.integer(root, "communityGoal"),
-                Config.number(root, "minTps").doubleValue(), Config.string(root, "discordWebhookUrl").strip(),
-                defaults.goals(), rewards(defaults.rewards(), root.get("rewards")));
+                Config.number(Config.ROOT, root, "minTps").doubleValue(),
+                Config.string(root, "discordWebhookUrl").strip(),
+                Config.tables(root.get("rewards"), Config::refuse, LegacyConfig::table));
     }
 
-    private static Map<String, Table> rewards(Map<String, Table> defaults, JsonElement json) {
-        JsonObject tables = Config.object("rewards", json);
-        Config.known("rewards", tables.keySet(), defaults.keySet());
-        Map<String, Table> rewards = new LinkedHashMap<>(defaults);
-        tables.asMap().forEach((profile, table) -> rewards.put(profile, table("rewards." + profile, table)));
-        return rewards;
-    }
-
-    private static Table table(String path, JsonElement json) {
-        JsonObject table = Config.tiers(path, json, "first", "second", "third", "participation", "communityGoal");
-        // The first place is no longer paid, but a mistake in it is still an error, as in 1.0.0.
-        Config.reward(path, table, "first");
-        return new Table(Config.reward(path, table, "third"), Config.reward(path, table, "second"),
-                Config.reward(path, table, "participation"), Config.reward(path, table, "communityGoal"));
+    /** The old third and second place also became the quiz and event reward in 1.1.0. */
+    private static Table table(String profile, JsonElement json) {
+        String path = "rewards." + profile;
+        JsonObject table = Config.tiers(path, json, Config::refuse,
+                "first", "second", "third", "participation", "communityGoal");
+        Reward second = Config.reward(path, table, "second", Config::refuse);
+        Reward third = Config.reward(path, table, "third", Config::refuse);
+        Reward participation = Config.reward(path, table, "participation", Config::refuse);
+        if (participation.equals(Config.OLD_PARTICIPATION.get(profile))) {
+            participation = Config.defaults().rewards().get(profile).participation();
+        }
+        return new Table(third, second, participation, Config.reward(path, table, "communityGoal", Config::refuse),
+                Config.reward(path, table, "first", Config::refuse), second, third);
     }
 }

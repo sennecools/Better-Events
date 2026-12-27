@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.betterevents.Config.Reward;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -20,6 +21,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 
 class EventTextTest {
     private static final UUID ALEX = new UUID(0, 1);
+    private static final UUID BLAIR = new UUID(0, 2);
     private static final long END = 90_000;
     private static final int SUBTITLE = 45;
     private static final int BAR = 95;
@@ -29,7 +31,7 @@ class EventTextTest {
     }
 
     private static Round round(EventType type, long seed) {
-        return new Round(type, profile(type), 0, END, new Random(seed), Config.defaults().pointsGoal(type));
+        return new Round(type, profile(type), 0, END, new Random(seed));
     }
 
     private static Round round(EventType type) {
@@ -38,6 +40,24 @@ class EventTextTest {
 
     private static List<Round> rounds(EventType type) {
         return LongStream.range(0, 200).mapToObj(seed -> round(type, seed)).toList();
+    }
+
+    private static Config config(Reward first, Reward second, Reward third, Reward participation) {
+        Reward other = new Reward(999, 0, Map.of());
+        return new Config("shared", 120, 10, 90, 2, 100, 17, "", Map.of("shared",
+                new Config.Table(other, other, participation, other, first, second, third)));
+    }
+
+    private static Reward coins(int amount) {
+        return new Reward(amount, 0, Map.of());
+    }
+
+    private static UUID harvest(Round round, int player, int points) {
+        UUID id = new UUID(1, player);
+        for (int i = 0; i < points; i++) {
+            round.harvest(id, "Player" + player);
+        }
+        return id;
     }
 
     private static String bar(Round round) {
@@ -133,10 +153,10 @@ class EventTextTest {
         int fish = round.fish(ALEX, "Alex", 0, 0, 0, 0, 0, false);
         assertEquals(0, round.fish(ALEX, "Alex", 0, 0, 0, 0, 0, false));
         int treasure = round.fish(ALEX, "Alex", 1, 0, 0, 0, 0, true);
-        assertEquals(fish + " points per catch, " + treasure + " for treasure. Move or look around between catches.",
-                EventText.how(round.type()));
-        assertEquals("Catch fish: score 50 points", EventText.task(round));
-        assertEquals("Catch fish: 20/50 points - 1:12", bar(round));
+        assertEquals(fish + " points per catch, " + treasure + " for treasure. Move or look around between catches. "
+                + EventText.TIE_RULE, EventText.how(round.type()));
+        assertEquals("Catch fish. Most points when the time is up wins.", EventText.task(round));
+        assertEquals("Catch fish: 20 points, 1st place - 1:12", bar(round));
     }
 
     @Test
@@ -146,11 +166,11 @@ class EventTextTest {
         int plain = round.capture(ALEX, "Alex", "cobblemon:one", Set.of(type), 0, false);
         assertEquals(0, round.capture(ALEX, "Alex", "cobblemon:one", Set.of(type), 0, false));
         assertTrue(EventText.how(round.type()).startsWith("Each species counts once: " + plain + " points, more for"));
-        String activity = "Catch " + Presentation.targetName(type) + "-type Pokémon: ";
-        assertEquals(activity + "score 20 points", EventText.task(round));
-        assertEquals(activity + "10/20 points - 1:12", bar(round));
+        String activity = "Catch " + Presentation.targetName(type) + "-type Pokémon";
+        assertEquals(activity + ". Most points when the time is up wins.", EventText.task(round));
+        assertEquals(activity + ": 10 points, 1st place - 1:12", bar(round));
         assertTrue(round.capture(ALEX, "Alex", "cobblemon:two", Set.of(type), 186, true) > plain);
-        assertEquals("Goal reached! Reward when the event ends - 1:12", bar(round));
+        assertEquals(activity + ": " + round.score(ALEX) + " points, 1st place - 1:12", bar(round));
     }
 
     @Test
@@ -160,8 +180,8 @@ class EventTextTest {
         int most = round.battle(ALEX, "Alex", 1, 100);
         assertTrue(EventText.how(round.type())
                 .startsWith(even + " points per win, up to " + (most - even) + " more against a higher level."));
-        assertEquals("Win battles: score 25 points", EventText.task(round));
-        assertEquals("Win battles: 20/25 points - 1:12", bar(round));
+        assertEquals("Win battles. Most points when the time is up wins.", EventText.task(round));
+        assertEquals("Win battles: 20 points, 1st place - 1:12", bar(round));
     }
 
     @Test
@@ -169,22 +189,121 @@ class EventTextTest {
         Round round = round(EventType.APRICORN_HARVEST);
         int points = round.harvest(ALEX, "Alex");
         assertTrue(EventText.how(round.type()).startsWith(Presentation.points(points) + " for each"));
-        assertEquals("Harvest apricorns or berries: score 20 points", EventText.task(round));
-        assertEquals("Harvest apricorns or berries: 1/20 points - 1:12", bar(round));
+        assertEquals("Harvest apricorns or berries. Most points when the time is up wins.", EventText.task(round));
+        assertEquals("Harvest apricorns or berries: 1 point, 1st place - 1:12", bar(round));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1, 1st", "2, 2nd", "3, 3rd", "4, 4th", "10, 10th", "11, 11th", "12, 12th", "13, 13th", "21, 21st",
+            "22, 22nd", "23, 23rd", "101, 101st", "111, 111th", "112, 112th", "113, 113th"})
+    void ordinalsReadLikeEnglish(int place, String expected) {
+        assertEquals(expected, EventText.ordinal(place));
     }
 
     @Test
-    void configuredGoalsReachThePlayer() {
-        Round round = new Round(EventType.FISHING_DERBY, "atm10", 0, END, new Random(1), 1);
-        assertEquals("Catch fish: score 1 point", EventText.task(round));
-        assertEquals("Catch fish: 0/1 points - 1:12", bar(round));
+    void standingFollowsPointsAndTheTieRule() {
+        Round round = round(EventType.APRICORN_HARVEST);
+        assertEquals("no points yet", EventText.standing(round, ALEX));
+        assertEquals("Harvest apricorns or berries: no points yet - 1:12", bar(round));
+        round.harvest(BLAIR, "Blair");
+        assertEquals("no points yet", EventText.standing(round, ALEX));
+        round.harvest(ALEX, "Alex");
+        assertEquals("1 point, 1st place", EventText.standing(round, BLAIR));
+        assertEquals("1 point, 2nd place", EventText.standing(round, ALEX));
+        round.harvest(ALEX, "Alex");
+        assertEquals("2 points, 1st place", EventText.standing(round, ALEX));
+        assertEquals("1 point, 2nd place", EventText.standing(round, BLAIR));
+    }
+
+    @Test
+    void prizesListEveryPlaceAndTheSmallReward() {
+        Config config = config(new Reward(500, 250, Map.of("minecraft:diamond", 5)), new Reward(300, 150, Map.of()),
+                coins(150), coins(25));
+        assertEquals(List.of("1st place: 500 coins, 250 XP, 5x Diamond", "2nd place: 300 coins, 150 XP",
+                "3rd place: 150 coins", "Everyone else who scores: 25 coins"), EventText.prizes(config, mod -> true));
+    }
+
+    @Test
+    void prizesLeaveOutWhatPaysNothing() {
+        Config config = config(coins(500), Reward.NONE, new Reward(0, 0, Map.of("minecraft:diamond", 1)), coins(25));
+        assertEquals(List.of("1st place: 500 coins", "3rd place: 1x Diamond", "Everyone else who scores: 25 coins"),
+                EventText.prizes(config, mod -> true));
+        assertEquals(List.of("3rd place: 1x Diamond"), EventText.prizes(config, mod -> false));
+        assertEquals(List.of(), EventText.prizes(config(Reward.NONE, Reward.NONE, Reward.NONE, Reward.NONE), mod -> true));
+    }
+
+    @Test
+    void ownResultNamesPlacePointsAndReward() {
+        Config config = config(coins(500), coins(300), coins(150), coins(25));
+        Round round = round(EventType.APRICORN_HARVEST);
+        UUID first = harvest(round, 1, 120);
+        UUID second = harvest(round, 2, 60);
+        UUID third = harvest(round, 3, 12);
+        UUID fourth = harvest(round, 4, 12);
+        UUID fifth = harvest(round, 5, 1);
+        assertEquals("You came 1st with 120 points. Your reward: 500 coins",
+                EventText.ownResult(config, round, first, mod -> true));
+        assertEquals("You came 2nd with 60 points. Your reward: 300 coins",
+                EventText.ownResult(config, round, second, mod -> true));
+        assertEquals("You came 3rd with 12 points. Your reward: 150 coins",
+                EventText.ownResult(config, round, third, mod -> true));
+        assertEquals("You came 4th with 12 points. Your reward: 25 coins",
+                EventText.ownResult(config, round, fourth, mod -> true));
+        assertEquals("You came 5th with 1 point. Your reward: 25 coins",
+                EventText.ownResult(config, round, fifth, mod -> true));
+        assertEquals("You came 4th with 12 points.", EventText.ownResult(config, round, fourth, mod -> false));
+    }
+
+    @ParameterizedTest
+    @EnumSource(EventType.class)
+    void onlyPointsEventsHaveTheirOwnHeadline(EventType type) {
+        boolean ranking = type.mode() == EventType.Mode.RANKING;
+        for (Round round : rounds(type)) {
+            String expected = ranking ? "Most points when the time is up wins" : EventText.task(round);
+            assertEquals(expected, EventText.headline(round));
+            assertTrue(!ranking || EventText.headline(round).length() <= SUBTITLE);
+        }
+        assertEquals(ranking, EventText.how(type).endsWith(EventText.TIE_RULE));
+    }
+
+    @ParameterizedTest
+    @EnumSource(EventType.class)
+    void pointsEventsNeverMentionAGoal(EventType type) {
+        if (type.mode() != EventType.Mode.RANKING) {
+            return;
+        }
+        Config config = config(coins(500), coins(300), coins(150), coins(25));
+        for (Round round : rounds(type)) {
+            List<String> texts = new ArrayList<>(List.of(EventText.task(round), EventText.headline(round), bar(round),
+                    EventText.how(type), EventText.about(type), EventText.standing(round, ALEX)));
+            texts.addAll(EventText.prizes(config, mod -> true));
+            score(round);
+            texts.addAll(List.of(bar(round), EventText.standing(round, ALEX),
+                    EventText.ownResult(config, round, ALEX, mod -> true)));
+            String all = String.join("\n", texts).toLowerCase(Locale.ROOT);
+            for (String wrong : List.of("goal", "reach", "until you have", "/50")) {
+                assertFalse(all.contains(wrong), all);
+            }
+        }
+    }
+
+    private static void score(Round round) {
+        int points = switch (round.type()) {
+            case FISHING_DERBY -> round.fish(ALEX, "Alex", 0, 0, 0, 0, 0, false);
+            case TYPE_CATCH_CONTEST -> round.capture(ALEX, "Alex", "cobblemon:one", Set.copyOf(round.targets()), 0, false);
+            case BATTLE_BLITZ -> round.battle(ALEX, "Alex", 50, 50);
+            case APRICORN_HARVEST -> round.harvest(ALEX, "Alex");
+            default -> throw new IllegalArgumentException(round.type() + " is not a points event");
+        };
+        assertTrue(points > 0);
     }
 
     @ParameterizedTest
     @EnumSource(EventType.class)
     void everyTypeIsShortAndComplete(EventType type) {
         for (Round round : rounds(type)) {
-            assertTrue(type == EventType.TRIVIA || EventText.task(round).length() <= SUBTITLE, EventText.task(round));
+            String headline = EventText.headline(round);
+            assertTrue(type == EventType.TRIVIA || headline.length() <= SUBTITLE, headline);
             assertTrue(bar(round).length() <= BAR, bar(round));
             assertFalse(EventText.task(round).contains("\n") || bar(round).contains("\n"));
         }
@@ -200,8 +319,8 @@ class EventTextTest {
         assertEquals("items", EventText.goalUnit(EventType.SCAVENGER_HUNT));
         assertEquals("items", EventText.goalUnit(EventType.PRECISION_CRAFT));
         assertEquals("mobs", EventText.goalUnit(EventType.VARIETY_MOB_BOUNTY));
-        for (String type : Config.defaults().goals().keySet()) {
-            assertEquals("points", EventText.goalUnit(EventType.parse(type).orElseThrow()));
+        for (EventType type : EventType.values()) {
+            assertEquals(type.mode() == EventType.Mode.RANKING, EventText.goalUnit(type).equals("points"));
         }
     }
 

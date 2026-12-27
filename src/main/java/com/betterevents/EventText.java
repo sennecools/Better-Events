@@ -13,6 +13,8 @@ import net.minecraft.resources.ResourceLocation;
 /** Everything players read about what to do, how it counts and what it pays. */
 final class EventText {
     static final String HAND_IN_RULES = "One of each is taken. Renamed or enchanted items only count in your hand.";
+    static final String TIE_RULE = "Same score: whoever got there first is higher.";
+    private static final String MOST_POINTS = "Most points when the time is up wins";
     private static final int MAX_BAR_QUESTION = 55;
 
     private EventText() {
@@ -25,8 +27,13 @@ final class EventText {
             case PRECISION_CRAFT -> "Craft or brew the " + round.goal() + " items on the list";
             case VARIETY_MOB_BOUNTY -> "Defeat the " + round.goal() + " mobs on the list";
             case FISHING_DERBY, TYPE_CATCH_CONTEST, BATTLE_BLITZ, APRICORN_HARVEST ->
-                    activity(round) + ": score " + Presentation.points(round.goal());
+                    activity(round) + ". " + MOST_POINTS + ".";
         };
+    }
+
+    /** The task on one pop-up line; the task of a points event is too long for that. */
+    static String headline(Round round) {
+        return round.type().mode() == EventType.Mode.RANKING ? MOST_POINTS : task(round);
     }
 
     /** The task of a scavenger hunt on a screen that has its own hand-in button. */
@@ -42,11 +49,11 @@ final class EventText {
             case PRECISION_CRAFT -> "Craft each item yourself during the event. "
                     + "Brew the potion too and take it out of the stand yourself.";
             case VARIETY_MOB_BOUNTY -> "Each mob on the list counts once. You must land the last hit.";
-            case FISHING_DERBY -> "5 points per catch, 15 for treasure. Move or look around between catches.";
-            case TYPE_CATCH_CONTEST -> "Each species counts once: 10 points, more for high IVs and shinies.";
+            case FISHING_DERBY -> "5 points per catch, 15 for treasure. Move or look around between catches. " + TIE_RULE;
+            case TYPE_CATCH_CONTEST -> "Each species counts once: 10 points, more for high IVs and shinies. " + TIE_RULE;
             case BATTLE_BLITZ -> "5 points per win, up to 10 more against a higher level. "
-                    + "Wild Pokémon count too, but catching one is not a win.";
-            case APRICORN_HARVEST -> "1 point for each apricorn or berry plant you pick.";
+                    + "Wild Pokémon count too, but catching one is not a win. " + TIE_RULE;
+            case APRICORN_HARVEST -> "1 point for each apricorn or berry plant you pick. " + TIE_RULE;
         };
     }
 
@@ -65,8 +72,42 @@ final class EventText {
     }
 
     static String bar(Round round, UUID player, long nowMillis) {
-        String text = round.reached(player) ? reached(round.type()) : open(round, round.progress(player) + "/" + round.goal());
+        String text = round.reached(player) ? reached(round.type()) : open(round, player);
         return text + " - " + Presentation.countdown(round.endMillis() - nowMillis);
+    }
+
+    static String ordinal(int place) {
+        boolean teen = place % 100 >= 11 && place % 100 <= 13;
+        return place + switch (teen ? 0 : place % 10) {
+            case 1 -> "st";
+            case 2 -> "nd";
+            case 3 -> "rd";
+            default -> "th";
+        };
+    }
+
+    static String standing(Round round, UUID player) {
+        int score = round.score(player);
+        return score == 0 ? "no points yet" : Presentation.points(score) + ", " + ordinal(round.rank(player)) + " place";
+    }
+
+    /** What a points event pays, one line for each prize that is not empty. */
+    static List<String> prizes(Config config, Predicate<String> installed) {
+        Config.Table table = config.activeRewards();
+        List<String> lines = new ArrayList<>();
+        for (int place = 1; place <= 3; place++) {
+            addPrize(lines, ordinal(place) + " place", reward(table.place(place), installed));
+        }
+        addPrize(lines, "Everyone else who scores", reward(table.participation(), installed));
+        return lines;
+    }
+
+    /** The private result of a points event, for a player who scored. */
+    static String ownResult(Config config, Round round, UUID player, Predicate<String> installed) {
+        String result = "You came " + ordinal(round.rank(player)) + " with "
+                + Presentation.points(round.score(player)) + ".";
+        String reward = reward(Rewards.earned(config, round, player), installed);
+        return reward.isEmpty() ? result : result + " Your reward: " + reward;
     }
 
     static String goalUnit(EventType type) {
@@ -114,18 +155,28 @@ final class EventText {
         return String.join(", ", parts);
     }
 
-    private static String open(Round round, String progress) {
+    private static void addPrize(List<String> lines, String who, String reward) {
+        if (!reward.isEmpty()) {
+            lines.add(who + ": " + reward);
+        }
+    }
+
+    private static String open(Round round, UUID player) {
         return switch (round.type()) {
             case WORD_SCRAMBLE -> round.prompt() + ": type the word in chat";
             case TRIVIA -> round.prompt().length() <= MAX_BAR_QUESTION
                     ? round.prompt() + " Type the answer in chat"
                     : "Trivia: type the answer in chat (/event shows the question)";
-            case SCAVENGER_HUNT -> "Find the items, then /event submit: " + progress;
-            case PRECISION_CRAFT -> "Craft or brew the list: " + progress;
-            case VARIETY_MOB_BOUNTY -> "Defeat the mobs on the list: " + progress;
+            case SCAVENGER_HUNT -> "Find the items, then /event submit: " + progress(round, player);
+            case PRECISION_CRAFT -> "Craft or brew the list: " + progress(round, player);
+            case VARIETY_MOB_BOUNTY -> "Defeat the mobs on the list: " + progress(round, player);
             case FISHING_DERBY, TYPE_CATCH_CONTEST, BATTLE_BLITZ, APRICORN_HARVEST ->
-                    activity(round) + ": " + progress + " points";
+                    activity(round) + ": " + standing(round, player);
         };
+    }
+
+    private static String progress(Round round, UUID player) {
+        return round.progress(player) + "/" + round.goal();
     }
 
     private static String activity(Round round) {

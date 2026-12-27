@@ -7,6 +7,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.betterevents.EventType.Mode;
+import com.betterevents.Round.Ahead;
 import com.betterevents.Round.Attempt;
 import com.betterevents.Round.Verdict;
 import java.util.Arrays;
@@ -43,8 +45,20 @@ class RoundTest {
         return new Round(type, profileFor(type), 1_000, 2_000, new Random(seed));
     }
 
-    private static Round pointsRound(EventType type, int goal) {
-        return new Round(type, profileFor(type), 1_000, 2_000, new Random(42), goal);
+    private static int score(Round round, UUID id, int turn) {
+        return switch (round.type()) {
+            case FISHING_DERBY -> round.fish(id, "P", turn, 64, 0, 0, 0, false);
+            case TYPE_CATCH_CONTEST -> round.capture(id, "P", "species" + turn, Set.of(round.targets().getFirst()), 0, false);
+            case BATTLE_BLITZ -> round.battle(id, "P", 50, 50);
+            case APRICORN_HARVEST -> round.harvest(id, "P");
+            default -> throw new IllegalArgumentException(round.type().id());
+        };
+    }
+
+    private static void harvest(Round round, UUID id, int times) {
+        for (int i = 0; i < times; i++) {
+            round.harvest(id, "P");
+        }
     }
 
     private static int complete(Round round, UUID id, String name, String target) {
@@ -83,6 +97,15 @@ class RoundTest {
     }
 
     @Test
+    void everyTypeHasOneModeWithALowerCaseId() {
+        for (EventType type : EventType.values()) {
+            Mode expected = POINTS.contains(type) ? Mode.RANKING : LISTS.contains(type) ? Mode.FINISH : Mode.ANSWER;
+            assertEquals(expected, type.mode(), type.id());
+        }
+        assertEquals(List.of("ranking", "finish", "answer"), Arrays.stream(Mode.values()).map(Mode::id).toList());
+    }
+
+    @Test
     void parsesIdsAndMarksOnlyChatEventsAsFlash() {
         for (EventType type : EventType.values()) {
             assertEquals(Optional.of(type), EventType.parse(type.id()));
@@ -105,7 +128,6 @@ class RoundTest {
             assertEquals(0, round.total());
         }
         assertThrows(IllegalArgumentException.class, () -> new Round(EventType.TRIVIA, "atm10", 2, 2, new Random(1)));
-        assertThrows(IllegalArgumentException.class, () -> pointsRound(EventType.FISHING_DERBY, 0));
     }
 
     @Test
@@ -361,49 +383,80 @@ class RoundTest {
     }
 
     @Test
-    void pointsGoalIsReachedAtTheConfiguredScore() {
+    void rankingHasNoGoalAndKeepsScoringFarPastFifty() {
         for (EventType type : POINTS) {
-            assertEquals(7, pointsRound(type, 7).goal());
-            assertTrue(pointsRound(type, 7).prompt().contains(" 7 points"), type.id());
-            assertEquals(Config.defaults().pointsGoal(type), round(type).goal());
+            Round round = round(type);
+            for (int i = 1; i <= 200; i++) {
+                assertTrue(score(round, A, i) > 0, type.id());
+                assertFalse(round.reached(A), type.id());
+            }
+            assertTrue(round.score(A) >= 200, type.id());
+            assertEquals(round.score(A), round.total());
+            assertFalse(round.reached(B));
+            assertThrows(IllegalStateException.class, round::goal, type.id());
+            assertThrows(IllegalStateException.class, () -> round.progress(A), type.id());
+            assertThrows(IllegalStateException.class, () -> round.progress(B), type.id());
         }
-        for (EventType type : QUIZZES) {
-            assertEquals(1, pointsRound(type, 7).goal());
+    }
+
+    @Test
+    void rankingPromptsSayMostPointsWinsWithoutAGoal() {
+        for (EventType type : POINTS) {
+            String prompt = round(type).prompt();
+            assertTrue(prompt.contains("Most points when the time is up wins."), prompt);
+            for (String old : List.of("until you have", "goal", "reach", "50")) {
+                assertFalse(prompt.toLowerCase(Locale.ROOT).contains(old), prompt);
+            }
         }
-        for (EventType type : LISTS) {
-            Round round = pointsRound(type, 100);
-            assertEquals(round.targets().size(), round.goal());
+    }
+
+    @Test
+    void aheadIsTheNextPlaceAndThePointsNeededToTakeIt() {
+        Round round = round(EventType.APRICORN_HARVEST);
+        harvest(round, A, 5);
+        harvest(round, B, 3);
+        harvest(round, C, 3);
+        assertEquals(Optional.empty(), round.ahead(A));
+        assertEquals(Optional.of(new Ahead(1, 3)), round.ahead(B));
+        assertEquals(Optional.of(new Ahead(2, 1)), round.ahead(C));
+
+        harvest(round, C, 1);
+        assertEquals(2, round.rank(C));
+        assertEquals(Optional.of(new Ahead(1, 2)), round.ahead(C));
+        assertEquals(Optional.of(new Ahead(2, 2)), round.ahead(B));
+
+        harvest(round, D, 1);
+        assertEquals(Optional.of(new Ahead(3, 3)), round.ahead(D));
+    }
+
+    @Test
+    void aheadWithoutPointsIsTheLastPodiumPlaceThatIsOpenOrBeatable() {
+        Round round = round(EventType.APRICORN_HARVEST);
+        assertEquals(Optional.of(new Ahead(1, 1)), round.ahead(D));
+        harvest(round, A, 9);
+        assertEquals(Optional.of(new Ahead(2, 1)), round.ahead(D));
+        harvest(round, B, 6);
+        assertEquals(Optional.of(new Ahead(3, 1)), round.ahead(D));
+        harvest(round, C, 4);
+        assertEquals(Optional.of(new Ahead(3, 5)), round.ahead(D));
+        harvest(round, new UUID(0, 5), 2);
+        assertEquals(Optional.of(new Ahead(3, 5)), round.ahead(D));
+        assertTrue(round.standings().stream().noneMatch(entry -> entry.id().equals(D)));
+
+        harvest(round, D, 5);
+        assertEquals(3, round.rank(D));
+    }
+
+    @Test
+    void aheadIsEmptyOutsideRanking() {
+        for (EventType type : EventType.values()) {
+            assertEquals(POINTS.contains(type), round(type).ahead(A).isPresent(), type.id());
         }
-
-        Round fishing = pointsRound(EventType.FISHING_DERBY, 10);
-        fishing.fish(A, "A", 0, 0, 0, 0, 0, false);
-        assertFalse(fishing.reached(A));
-        fishing.fish(A, "A", 1, 0, 0, 0, 0, false);
-        assertTrue(fishing.reached(A));
-
-        Round catching = pointsRound(EventType.TYPE_CATCH_CONTEST, 20);
-        String wanted = catching.targets().getFirst();
-        catching.capture(A, "A", "one", Set.of(wanted), 0, false);
-        catching.capture(A, "A", "one", Set.of(wanted), 0, false);
-        assertFalse(catching.reached(A));
-        assertFalse(catching.done(A, wanted));
-        catching.capture(A, "A", "two", Set.of(wanted), 0, false);
-        assertTrue(catching.reached(A));
-
-        Round battles = pointsRound(EventType.BATTLE_BLITZ, 10);
-        battles.battle(A, "A", 50, 50);
-        assertFalse(battles.reached(A));
-        battles.battle(A, "A", 50, 60);
-        assertTrue(battles.reached(A));
-        assertEquals(20, battles.progress(A));
-
-        Round harvest = pointsRound(EventType.APRICORN_HARVEST, 2);
-        harvest.harvest(A, "A");
-        assertFalse(harvest.reached(A));
-        harvest.harvest(A, "A");
-        assertTrue(harvest.reached(A));
-        assertFalse(harvest.reached(B));
-        assertEquals(0, harvest.progress(B));
+        Round hunt = round(EventType.SCAVENGER_HUNT);
+        hunt.submit(A, "A", hunt.targets().get(0));
+        hunt.submit(A, "A", hunt.targets().get(1));
+        hunt.submit(B, "B", hunt.targets().get(0));
+        assertEquals(Optional.empty(), hunt.ahead(B));
     }
 
     @Test

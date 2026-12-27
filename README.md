@@ -32,8 +32,8 @@ These pictures were made with version 1.0.0. Texts and points look a little diff
 ## Features
 
 - **Nine event types.** Four work on any server, two are made for All the Mods 10 and three for All the Mons.
-- **Everyone can win.** Each event has one clear goal, and everyone who reaches it gets the same full reward. Being first
-  does not pay more.
+- **Something for everyone.** In points events the top three win prizes, and everyone else who scores gets a small reward.
+  In the other events, everyone who finishes the list or gets the answer right wins the same full reward.
 - **Runs by itself.** Events start on a timer, wait until enough players are online and the TPS is healthy, and never
   repeat the previous type when another one is available.
 - **Clear for players.** The boss bar says what to do and how much time is left. Players who join halfway get the same
@@ -45,7 +45,8 @@ These pictures were made with version 1.0.0. Texts and points look a little diff
 
 ## Quickstart
 
-Coming from 1.0.0? Read [Updating from 1.0.0](#updating-from-100) first.
+Coming from an older version? Read [Updating from 1.1.0 or 1.2.0](#updating-from-110-or-120) or
+[Updating from 1.0.0](#updating-from-100) first.
 
 1. **Add the mod.** Download `betterevents-neoforge-1.21.1-<version>.jar` from the
    [releases page](https://github.com/sennecools/Better-Events/releases), or [build it yourself](#build-from-source), and
@@ -60,17 +61,28 @@ To check that it works, run `/event status`. It shows how long until the next ev
 
 1. An event starts with a chat message, a title and a boss bar. They say what to do, what you can win and how long it
    lasts: 90 seconds for trivia and word scramble, 10 minutes for the others.
-2. Take part as described under [Events](#events). The boss bar shows your progress, such as `2/5`.
-3. Rewards are paid when the event ends, not when you reach the goal.
+2. Take part as described under [Events](#events). The boss bar shows how you are doing, such as `2/5` or
+   `35 points, 2nd place`.
+3. Rewards are paid when the event ends, also if you finish the list early.
 
-| Your result | What you get |
-|---|---|
-| You reached the goal | The full reward, the same for everyone |
-| You scored, but did not reach the goal | The smaller participation reward |
-| You did not score | Nothing |
+There are three kinds of event:
 
-If all players together score enough points, everyone who scored also gets the community goal reward. The top three are
-named in chat and the winner gets fireworks, but the ranking does not change the rewards.
+| Kind | Events | Who gets what |
+|---|---|---|
+| Most points wins | Fishing Derby, Type Catch Contest, Battle Blitz, Apricorn Harvest | 1st, 2nd and 3rd place each get their own prize. Everyone else who scores gets the small participation reward. |
+| Finish the list | Scavenger Hunt, Precision Craft, Variety Mob Bounty | Everyone who finishes the list gets the same full reward. If you scored but did not finish, you get the small participation reward. |
+| Right answer | Trivia, Word Scramble | Everyone with the right answer gets the same reward. |
+
+Points events have no goal and no maximum: they run until the time is up.
+
+- With the same score, whoever got there first is higher.
+- A prize for 1st, 2nd or 3rd place replaces the participation reward. You never get both.
+- The prizes do not depend on how many players join. If you are the only one who scores, you are 1st.
+
+If you do not score, you get nothing. The top three of every event are named in chat, and the winner gets fireworks.
+
+In the list and answer events, everyone who scored also gets the community goal reward if all players together score enough
+points. Points events do not have this bonus.
 
 ### When a reward comes later
 
@@ -93,19 +105,17 @@ an XP payment, the server logs the player and amount for manual verification. It
 The `shared` profile works on any server. `atm10` (made for All the Mods 10) and `allthemons` (made for All the Mons)
 add their own events and questions to it.
 
-| Type for `/event start` | Profile | Goal | How to take part |
+| Type for `/event start` | Profile | How to win | How to take part |
 |---|---|---|---|
 | `trivia` | All | The right answer | Type only the answer in chat. Nobody else sees a right answer. |
 | `word_scramble` | All | The right word | Type only the unscrambled word in chat. Nobody else sees a right answer. |
 | `scavenger_hunt` | All | All 5 or 6 items | Carry the items and run `/event submit`. This takes one of each. You can submit in parts. |
-| `fishing_derby` | All | 50 points | 5 points per catch, 15 for treasure. Move or look around between catches, or they do not count. |
+| `fishing_derby` | All | Most points | 5 points per catch, 15 for treasure. Move or look around between catches, or they do not count. |
 | `variety_mob_bounty` | `atm10` | All 4 mobs | Kill every mob on the list, with the last hit from you. Each one counts once; other mobs do not count. |
 | `precision_craft` | `atm10` | 4 items and a Potion of Healing II | Craft each item yourself during the event. Brew the potion too, and take it out of the stand yourself. |
-| `type_catch_contest` | `allthemons` | 20 points | Catch different Pokémon species of the given type: 10 points each, 5 extra for high IVs and 15 extra for a shiny. |
-| `battle_blitz` | `allthemons` | 25 points | Win Pokémon battles: 5 points each, and up to 10 extra against a higher level. Wild Pokémon count, but catching one is not a win. |
-| `apricorn_harvest` | `allthemons` | 20 points | Harvest apricorns or berries: 1 point for each plant you pick. |
-
-The four goals in points are defaults. You can change them with [`goals`](#goals).
+| `type_catch_contest` | `allthemons` | Most points | Catch different Pokémon species of the given type: 10 points each, 5 extra for high IVs and 15 extra for a shiny. |
+| `battle_blitz` | `allthemons` | Most points | Win Pokémon battles: 5 points each, and up to 10 extra against a higher level. Wild Pokémon count, but catching one is not a win. |
+| `apricorn_harvest` | `allthemons` | Most points | Harvest apricorns or berries: 1 point for each plant you pick. |
 
 ### Hidden answers
 
@@ -159,14 +169,14 @@ Operators need permission level 2 or higher. There are no separate permission no
 ## Configuration
 
 All settings are in `config/betterevents-settings.json`. You only need to write the settings you want to change. For
-example, an event every hour on an All the Mods 10 server, once five players are online, with an easier fishing derby:
+example, a 15-minute event every hour on an All the Mods 10 server, once five players are online:
 
 ```json
 {
   "profile": "atm10",
   "intervalMinutes": 60,
-  "minPlayers": 5,
-  "goals": { "fishing_derby": 30 }
+  "eventDurationMinutes": 15,
+  "minPlayers": 5
 }
 ```
 
@@ -182,12 +192,6 @@ This is a complete, working example for the `shared` profile that uses the defau
   "communityGoal": 100,
   "minTps": 17.0,
   "discordWebhookUrl": "",
-  "goals": {
-    "fishing_derby": 50,
-    "type_catch_contest": 20,
-    "battle_blitz": 25,
-    "apricorn_harvest": 20
-  },
   "rewards": {
     "shared": {
       "quiz": {
@@ -201,14 +205,29 @@ This is a complete, working example for the `shared` profile that uses the defau
         "items": { "minecraft:diamond": 3 }
       },
       "participation": {
-        "coins": 50,
-        "xp": 50,
-        "items": { "minecraft:golden_carrot": 8 }
+        "coins": 25,
+        "xp": 25,
+        "items": { "minecraft:golden_carrot": 2 }
       },
       "communityGoal": {
         "coins": 100,
         "xp": 50,
         "items": { "minecraft:experience_bottle": 8 }
+      },
+      "first": {
+        "coins": 500,
+        "xp": 250,
+        "items": { "minecraft:diamond": 5 }
+      },
+      "second": {
+        "coins": 300,
+        "xp": 150,
+        "items": { "minecraft:diamond": 3 }
+      },
+      "third": {
+        "coins": 150,
+        "xp": 100,
+        "items": { "minecraft:diamond": 1 }
       }
     }
   }
@@ -224,33 +243,34 @@ This is a complete, working example for the `shared` profile that uses the defau
 | `eventDurationMinutes` | Length of a normal event. | 1 up to `intervalMinutes` |
 | `quizDurationSeconds` | Length of trivia and word scramble, in **seconds**. | 10 up to `intervalMinutes` × 60 |
 | `minPlayers` | Players that must be online before an event starts by itself. | 1 or more |
-| `communityGoal` | Points all players must score together to unlock the bonus reward. `0` turns it off. | 0 or more |
+| `communityGoal` | Points all players must score together to unlock the bonus reward. `0` turns it off. See [Community goal](#community-goal). | 0 or more |
 | `minTps` | No event starts while the server runs slower than this. A healthy server runs at 20. `0` turns the check off. | 0 to 20 |
 | `discordWebhookUrl` | Posts event starts and results to Discord. See [Discord](#discord-messages). | `""` (off) or a Discord webhook URL |
-| `goals` | Points each player needs in a points event. See [Goals](#goals). | See below |
 | `rewards` | One reward table per profile. See [Rewards](#rewards). | `shared`, `atm10` and `allthemons` |
 
 If there are too few players or the TPS is too low, the mod tries again every minute.
 
-### Goals
+### Community goal
 
-`goals` accepts `fishing_derby`, `type_catch_contest`, `battle_blitz` and `apricorn_harvest`, each from 1 to 1000000. The
-other events have a fixed goal: the right answer or the whole list.
-
-For `communityGoal`, it helps to know that a right answer and each finished list entry are worth 10 points. With the
-default of 100, ten right answers in one trivia round reach it.
+The community goal only counts in the list and answer events, not in points events. A right answer and each finished list
+entry are worth 10 points. With the default of 100, ten right answers in one trivia round reach it.
 
 ### Rewards
 
 | Key | Who gets it |
 |---|---|
 | `quiz` | Everyone with the right answer in trivia or word scramble |
-| `event` | Everyone who reaches the goal of any other event |
-| `participation` | Everyone who scored in those other events, but did not reach the goal |
-| `communityGoal` | Everyone who scored, if the community goal was reached. This comes on top of the other reward. |
+| `event` | Everyone who finishes the list in a scavenger hunt, precision craft or variety mob bounty |
+| `first`, `second`, `third` | 1st, 2nd and 3rd place in a points event |
+| `participation` | Everyone else who scored in a list or points event |
+| `communityGoal` | Everyone who scored in a list or answer event, if the community goal was reached. This comes on top of the other reward. |
 
-A player gets either the full reward or the participation reward, never both. With the example above, finishing a
-scavenger hunt pays 300 coins, or 400 if the community goal was reached.
+With the example above, finishing a scavenger hunt pays 300 coins, or 400 if the community goal was reached. Winning a
+fishing derby pays 500 coins, and everyone below 3rd place gets 25.
+
+To give no prizes for the places, write `"first": {}` and leave out `second` and `third`. Do not leave out all three: a table
+without any of them counts as one from before 1.3.0, and the mod
+[adds the default prizes](#updating-from-110-or-120) to it.
 
 Each reward can contain:
 
@@ -270,10 +290,14 @@ the mod renames it to `pending-rewards.json.unreadable-<number>`, logs an error 
 
 - The file must be valid JSON: no comments, and no comma after the last entry.
 - You can leave settings out; they use their default. The exception is inside a reward table: if you write a table for a
-  profile, anything you leave out of it gives nothing.
-- A misspelled setting or a wrong value is an error. `/event reload` then keeps the old settings and tells you what is
-  wrong. If the server is starting, it stops with the reason in the log.
-- `/event reload` does not change an event that is already running. That event keeps its length, goal and rewards.
+  profile, anything you leave out of it gives nothing. Only a table without `first`, `second` and `third` is
+  [filled in](#rewards).
+- A setting with a misspelled name is ignored, as if you had left it out. It stays in the file, and the log shows a warning
+  with its name.
+- A wrong value is an error. `/event reload` then keeps the old settings and tells you what is wrong. If the server is
+  starting, it stops with the reason in the log.
+- `goals` from older versions is no longer used. You can delete it.
+- `/event reload` does not change an event that is already running. That event keeps its length and rewards.
 
 ### Discord messages
 
@@ -281,26 +305,65 @@ the mod renames it to `pending-rewards.json.unreadable-<number>`, logs an error 
 2. Copy the webhook URL and paste it between the quotes of `discordWebhookUrl`.
 3. Run `/event reload`.
 
-The start message contains the event and its task. The result message contains the names and scores of the top three, and
-the totals. They never contain the answer to a question and never ping anyone.
+The start message contains the event and its task. The result message contains the names and scores of the top three and
+the number of participants. In points events it also shows their prizes, in other events the community total. The messages
+never contain the answer to a question and never ping anyone.
 
-**Keep the webhook URL secret.** Anyone who has it can post in your channel, so remove it before sharing your config.
+**Keep the webhook URL secret.** Anyone who has it can post in your channel, so remove it before sharing your config. The
+[backup](#updating-from-110-or-120) of an older settings file contains it too.
+
+## Updating from 1.1.0 or 1.2.0
+
+Stop the server, replace the old jar with the new one and start the server again. You do not have to edit anything.
+
+Since version 1.3.0, points events have prizes for 1st, 2nd and 3rd place instead of a goal. On the first start the mod
+updates every reward table in `config/betterevents-settings.json` that does not have these prizes yet:
+
+- It adds `first`, `second` and `third` with the default prizes of that profile.
+- It lowers `participation` to the new default of 25 coins, 25 XP and 2 items, but only if it was exactly the old default of
+  50 coins, 50 XP and 8 items.
+
+Everything else stays the same, including your Discord webhook. If the file has a wrong value, nothing is changed and the
+server stops with the reason in the log.
+
+Before the first change, the mod saves your file as `config/betterevents-settings.json.before-1.3.0`. It never replaces that
+backup. If it cannot save the backup or the new settings, your file stays as it was, the server uses the updated rewards
+anyway, and the log shows a warning.
+
+### Going back to 1.1.0 or 1.2.0
+
+These versions do not start with the updated settings file, so put your old file back together with the old jar:
+
+1. Stop the server.
+2. Copy `config/betterevents-settings.json.before-1.3.0` over `config/betterevents-settings.json`.
+3. Put the old jar back in place of the new one and start the server.
+
+Good to know:
+
+- Settings you changed after the update do not go back with you.
+- The backup always holds the settings from your first update to 1.3.0. If you go back, change settings and update again,
+  it does not contain those later changes.
+- There is no backup if the mod did not have to change an older file, for example on a new server or after an update straight
+  from 1.0.0. In that case, remove `first`, `second` and `third` from every reward table in the settings file, if they are
+  there.
+- [Waiting rewards](#when-a-reward-comes-later) stay saved, and the older version still pays them.
 
 ## Updating from 1.0.0
 
 Stop the server, replace the 1.0.0 jar with the new one and start the server again. You do not have to edit anything.
 
-Version 1.1.0 uses a new file. On the first start it reads your old `config/betterevents.json`, writes the converted
+Newer versions use a new file. On the first start the mod reads your old `config/betterevents.json`, writes the converted
 settings to `config/betterevents-settings.json`, and says so in the log. The old file is never changed or deleted, but
 **editing it no longer has any effect**.
 
-| 1.0.0 setting | In 1.1.0 |
+| 1.0.0 setting | In the new file |
 |---|---|
 | `eventDurationMinutes` | The old default of 15 becomes 10. Any other value stays the same. |
 | `flashDurationMinutes` | Becomes `quizDurationSeconds`. The old default of 5 minutes becomes 90 seconds. Any other value keeps its length. |
-| Reward `third` | Becomes `quiz` |
-| Reward `second` | Becomes `event` |
-| Reward `first` | Not used any more |
+| Rewards `first`, `second` and `third` | Stay the prizes for 1st, 2nd and 3rd place, now only in points events |
+| Reward `second` | Is also used for `event`, the reward for finishing a list |
+| Reward `third` | Is also used for `quiz`, the reward for a right answer |
+| Reward `participation` | The old default of 50 coins, 50 XP and 8 items becomes 25 coins, 25 XP and 2 items. Any other reward stays the same. |
 | Everything else, including your Discord webhook | Stays the same |
 
 If you chose 15 or 5 minutes on purpose, set it again in the new file: `"eventDurationMinutes": 15` or
@@ -318,9 +381,9 @@ Stop the server, put the 1.0.0 jar back in place of the new one, and start the s
 `config/betterevents.json`, which still has your old settings, so you do not have to restore anything.
 
 - Changes you made in `betterevents-settings.json` do not go back with you. The file can stay where it is: 1.0.0 ignores
-  it, and a later update to 1.1.0 uses it again instead of converting the old file.
+  it, and a later update uses it again instead of converting the old file.
 - Version 1.0.0 does not know about [waiting rewards](#when-a-reward-comes-later) and does not pay them. Leave
-  `pending-rewards.json` in the world folder: once 1.1.0 is back, players still get them when they join.
+  `pending-rewards.json` in the world folder: once a newer version is back, players still get them when they join.
 - Stopping the server during an event also leaves its rewards waiting. Run `/event stop` first, so players who are online
   are paid before you go back.
 

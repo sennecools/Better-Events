@@ -155,24 +155,31 @@ public final class Presentation {
         round = null;
         config = null;
 
-        MutableComponent results = prefix()
-            .append(Component.literal(displayName(finished.type()) + " is over!").withStyle(ChatFormatting.GOLD))
-            .append(Component.literal(" " + outcome(finished)).withStyle(ChatFormatting.GRAY));
-        List<Round.Entry> podium = podium(finished);
-        for (Round.Entry entry : podium) {
-            results.append(Component.literal("\n #" + finished.rank(entry.id()) + " ").withStyle(ChatFormatting.YELLOW))
-                .append(Component.literal(entry.name()).withStyle(ChatFormatting.WHITE))
-                .append(Component.literal(" - " + points(entry.points())).withStyle(ChatFormatting.GRAY));
-        }
+        Predicate<String> installed = ModList.get()::isLoaded;
+        Component results = results(finished, finishedConfig, installed);
         server.getPlayerList().broadcastSystemMessage(results, player -> wantsChat(player) ? results : null, false);
+        if (finished.type().mode() == EventType.Mode.RANKING) {
+            tellOwnResults(finished, finishedConfig, installed);
+        }
 
-        for (Round.Entry entry : podium) {
+        for (Round.Entry entry : podium(finished)) {
             ServerPlayer winner = server.getPlayerList().getPlayer(entry.id());
             if (finished.rank(entry.id()) == 1 && winner != null) {
                 celebrate(winner);
             }
         }
         Discord.finished(finished, finishedConfig);
+    }
+
+    // This line is about a reward, so like the payment lines it does not follow the chat switch.
+    private void tellOwnResults(Round finished, Config finishedConfig, Predicate<String> installed) {
+        for (Round.Entry entry : scorers(finished)) {
+            ServerPlayer player = server.getPlayerList().getPlayer(entry.id());
+            if (player != null) {
+                player.sendSystemMessage(prefix().append(Component.literal(
+                    EventText.ownResult(finishedConfig, finished, entry.id(), installed)).withStyle(ChatFormatting.GREEN)));
+            }
+        }
     }
 
     public void clear() {
@@ -227,25 +234,53 @@ public final class Presentation {
     }
 
     static List<Round.Entry> podium(Round round) {
-        return round.standings().stream().filter(entry -> entry.points() > 0).limit(PODIUM_SIZE).toList();
+        return scorers(round).stream().limit(PODIUM_SIZE).toList();
+    }
+
+    private static List<Round.Entry> scorers(Round round) {
+        return round.standings().stream().filter(entry -> entry.points() > 0).toList();
     }
 
     static MutableComponent announcement(Round round, Config config, boolean joining, long nowMillis,
                                          Predicate<String> installed) {
-        String reward = EventText.reward(config.goalReward(round.type()), installed);
         MutableComponent message = prefix()
             .append(Component.literal(displayName(round.type()) + (joining ? " is running!" : " has started!"))
                 .withStyle(ChatFormatting.GOLD))
             .append(Component.literal("\n" + assignment(round)).withStyle(ChatFormatting.WHITE))
             .append(Component.literal("\n" + EventText.how(round.type())).withStyle(ChatFormatting.GRAY));
-        if (!reward.isEmpty()) {
-            message.append(Component.literal("\nEveryone who " + achievement(round) + " wins " + reward + ".")
-                .withStyle(ChatFormatting.GREEN));
+        for (String line : rewardLines(round.type(), config, installed)) {
+            message.append(Component.literal("\n" + line).withStyle(ChatFormatting.GREEN));
         }
         String time = joining
             ? countdown(round.endMillis() - nowMillis) + " left."
             : "Lasts " + EventText.length(round.endMillis() - round.startMillis()) + ".";
         return message.append(Component.literal("\n" + time + " ").withStyle(ChatFormatting.YELLOW)).append(openButton());
+    }
+
+    private static List<String> rewardLines(EventType type, Config config, Predicate<String> installed) {
+        if (type.mode() == EventType.Mode.RANKING) {
+            return EventText.prizes(config, installed);
+        }
+        String reward = EventText.reward(config.goalReward(type), installed);
+        return reward.isEmpty() ? List.of() : List.of(winners(type) + " wins " + reward + ".");
+    }
+
+    static MutableComponent results(Round round, Config config, Predicate<String> installed) {
+        MutableComponent results = prefix()
+            .append(Component.literal(displayName(round.type()) + " is over!").withStyle(ChatFormatting.GOLD))
+            .append(Component.literal(" " + outcome(round)).withStyle(ChatFormatting.GRAY));
+        for (Round.Entry entry : podium(round)) {
+            results.append(Component.literal("\n #" + round.rank(entry.id()) + " ").withStyle(ChatFormatting.YELLOW))
+                .append(Component.literal(entry.name()).withStyle(ChatFormatting.WHITE))
+                .append(Component.literal(" - " + points(entry.points())).withStyle(ChatFormatting.GRAY));
+            if (round.type().mode() == EventType.Mode.RANKING) {
+                String prize = EventText.reward(Rewards.earned(config, round, entry.id()), installed);
+                if (!prize.isEmpty()) {
+                    results.append(Component.literal(" - " + prize).withStyle(ChatFormatting.GREEN));
+                }
+            }
+        }
+        return results;
     }
 
     private static Component openButton() {
@@ -271,35 +306,46 @@ public final class Presentation {
     }
 
     static String promise(Round round) {
-        return "Everyone who " + achievement(round) + " wins the same reward.";
+        return switch (round.type().mode()) {
+            case RANKING -> "Prizes for 1st, 2nd and 3rd. Everyone else who scores gets a little something.";
+            case FINISH, ANSWER -> winners(round.type()) + " wins the same reward.";
+        };
     }
 
-    private static String achievement(Round round) {
-        return switch (round.type()) {
-            case TRIVIA, WORD_SCRAMBLE -> "gets it right";
-            case SCAVENGER_HUNT, PRECISION_CRAFT, VARIETY_MOB_BOUNTY -> "finishes the list";
-            case FISHING_DERBY, TYPE_CATCH_CONTEST, BATTLE_BLITZ, APRICORN_HARVEST -> "reaches " + points(round.goal());
+    private static String winners(EventType type) {
+        return switch (type.mode()) {
+            case ANSWER -> "Everyone who gets it right";
+            case FINISH -> "Everyone who finishes the list";
+            case RANKING -> throw new IllegalArgumentException(type + " has a prize for each place");
         };
     }
 
     static String feedbackText(Round round, UUID player, int points) {
-        if (round.type().flash()) {
-            return "You got it! Reward when the round ends";
-        }
-        return "+" + points(points) + "  " + round.progress(player) + "/" + round.goal() + " "
-            + EventText.goalUnit(round.type()) + (round.reached(player) ? "  Goal reached!" : "");
+        return switch (round.type().mode()) {
+            case ANSWER -> "You got it! Reward when the round ends";
+            case RANKING -> "+" + points(points) + "  " + EventText.standing(round, player);
+            case FINISH -> "+" + points(points) + "  " + round.progress(player) + "/" + round.goal() + " "
+                + EventText.goalUnit(round.type()) + (round.reached(player) ? "  Goal reached!" : "");
+        };
     }
 
     static String outcome(Round round) {
-        if (podium(round).isEmpty()) {
+        List<Round.Entry> scorers = scorers(round);
+        if (scorers.isEmpty()) {
             return "Nobody scored this time.";
         }
-        long winners = round.standings().stream().filter(entry -> round.reached(entry.id())).count();
+        if (round.type().mode() == EventType.Mode.RANKING) {
+            return players(scorers.size()) + " scored.";
+        }
+        long winners = scorers.stream().filter(entry -> round.reached(entry.id())).count();
         if (winners == 0) {
             return "Nobody reached the goal this time.";
         }
-        return (winners == 1 ? "1 player " : winners + " players ")
-            + (round.type().flash() ? "got it right." : "reached the goal.");
+        return players(winners) + (round.type().flash() ? " got it right." : " reached the goal.");
+    }
+
+    private static String players(long count) {
+        return count == 1 ? "1 player" : count + " players";
     }
 
     static String targetName(String id) {
@@ -360,8 +406,8 @@ public final class Presentation {
 
     private void display(ServerPlayer player) {
         if (wantsPopup(player)) {
-            String task = EventText.task(round);
-            String line = wantsChat(player) ? subtitle(task) : subtitle(task, "Use /event for details");
+            String headline = EventText.headline(round);
+            String line = wantsChat(player) ? subtitle(headline) : subtitle(headline, "Use /event for details");
             title(player,
                 Component.literal(displayName(round.type())).withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD),
                 Component.literal(line).withStyle(ChatFormatting.YELLOW), 10, 60, 20);

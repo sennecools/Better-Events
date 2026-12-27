@@ -34,6 +34,7 @@ public final class Rewards {
 
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final String PENDING_FILE = "data/betterevents/pending-rewards.json";
+    private static final int PODIUM_PLACES = 3;
 
     private static MinecraftServer pendingOwner;
     private static PendingRewards pending;
@@ -80,17 +81,30 @@ public final class Rewards {
     }
 
     static Map<UUID, Reward> payouts(Config config, Round round) {
-        Table table = config.activeRewards();
-        Reward goal = config.goalReward(round.type());
-        boolean community = communityGoalMet(config.communityGoal(), round.total());
         Map<UUID, Reward> payouts = new LinkedHashMap<>();
+        int place = 0;
         for (Round.Entry entry : round.standings()) {
+            place++;
             if (entry.points() >= 1) {
-                Reward reward = round.reached(entry.id()) ? goal : table.participation();
-                payouts.put(entry.id(), community ? plus(reward, table.communityGoal()) : reward);
+                payouts.put(entry.id(), reward(config, round, entry.id(), place));
             }
         }
         return payouts;
+    }
+
+    /** The amount this player has in payouts, NONE without points. */
+    static Reward earned(Config config, Round round, UUID player) {
+        return round.score(player) >= 1 ? reward(config, round, player, round.rank(player)) : Reward.NONE;
+    }
+
+    private static Reward reward(Config config, Round round, UUID player, int place) {
+        Table table = config.activeRewards();
+        Reward reward = switch (round.type().mode()) {
+            case RANKING -> place <= PODIUM_PLACES ? table.place(place) : table.participation();
+            case FINISH, ANSWER -> round.reached(player) ? config.goalReward(round.type()) : table.participation();
+        };
+        boolean community = communityGoalMet(config.communityGoal(round.type()), round.total());
+        return community ? plus(reward, table.communityGoal()) : reward;
     }
 
     private static Reward plus(Reward left, Reward right) {

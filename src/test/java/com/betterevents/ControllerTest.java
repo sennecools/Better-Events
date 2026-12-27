@@ -19,10 +19,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumSet;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
@@ -55,7 +53,7 @@ class ControllerTest {
 
     private static Config config(String profile, int interval, int goal) {
         return new Config(profile, interval, EVENT, QUIZ_SECONDS, 2, goal, 15, "",
-                Config.defaults().goals(), Config.defaults().rewards());
+                Config.defaults().rewards());
     }
 
     private static CommandSourceStack console(int permissionLevel) {
@@ -438,9 +436,7 @@ class ControllerTest {
     void reloadKeepsTheRunningEventUnchanged() {
         EventType type = EventType.FISHING_DERBY;
         Config started = controller.config();
-        Map<String, Integer> goals = new HashMap<>(started.goals());
-        goals.put(type.id(), 7);
-        Config replacement = new Config("atm10", 60, 5, 30, 2, 5, 15, "", goals, started.rewards());
+        Config replacement = new Config("atm10", 60, 5, 30, 2, 5, 15, "", started.rewards());
         controller.start(type);
         Round round = controller.current();
         long begin = host.now;
@@ -448,7 +444,6 @@ class ControllerTest {
         controller.reload(replacement);
         assertSame(started, controller.activeConfig());
         assertSame(started, controller.config());
-        assertEquals(started.pointsGoal(type), round.goal());
         advance(EVENT * MINUTE - 1);
         assertSame(round, controller.current());
         advance(1);
@@ -461,10 +456,38 @@ class ControllerTest {
         assertEquals(begin + 60 * MINUTE, controller.nextStart());
 
         controller.start(type);
-        assertEquals(7, controller.current().goal());
         assertEquals(5 * MINUTE, controller.current().endMillis() - controller.current().startMillis());
         controller.stop();
         assertSame(replacement, host.paidWith);
+    }
+
+    @Test
+    void lastConfigStaysTheOneTheEventWasPaidWith() {
+        Config started = controller.config();
+        Config duringTheEvent = config("shared", 60, 5);
+        Config afterTheEvent = config("shared", 45, 7);
+        assertNull(controller.last());
+        assertNull(controller.lastConfig());
+
+        controller.start(EventType.FISHING_DERBY);
+        Round round = controller.current();
+        controller.reload(duringTheEvent);
+        assertNull(controller.lastConfig());
+        host.onPay = () -> assertSame(started, controller.lastConfig());
+        controller.stop();
+        assertSame(started, host.paidWith);
+        assertSame(started, controller.lastConfig());
+
+        controller.reload(afterTheEvent);
+        assertSame(afterTheEvent, controller.activeConfig());
+        assertSame(started, controller.lastConfig());
+
+        controller.start(EventType.TRIVIA);
+        assertSame(round, controller.last());
+        assertSame(started, controller.lastConfig());
+        host.onPay = () -> assertSame(afterTheEvent, controller.lastConfig());
+        controller.stop();
+        assertSame(afterTheEvent, controller.lastConfig());
     }
 
     @Test
@@ -505,13 +528,108 @@ class ControllerTest {
 
     @Test
     void statusHidesADisabledCommunityGoal() throws CommandSyntaxException {
-        controller.start(playable(false));
+        controller.start(EventType.SCAVENGER_HUNT);
         assertTrue(output("event status").contains("Community goal"));
         controller.stop();
 
         controller.reload(config("shared", INTERVAL, 0));
-        controller.start(playable(false));
+        controller.start(EventType.SCAVENGER_HUNT);
         assertFalse(output("event status").contains("Community goal"));
+    }
+
+    @Test
+    void statusFitsTheModeOfEveryEvent() {
+        for (String profile : Config.defaults().rewards().keySet()) {
+            controller.reload(config(profile, INTERVAL, 100));
+            for (EventType type : EventType.values()) {
+                if (!type.allowed(profile)) {
+                    continue;
+                }
+                controller.start(type);
+                String shown = String.join("\n", EventCommands.status(controller, ALEX));
+                switch (type.mode()) {
+                    case RANKING -> {
+                        assertTrue(shown.contains("You have no points yet. You need 1 point more for 1st place."), shown);
+                        assertNoGoal(shown);
+                    }
+                    case FINISH -> {
+                        assertTrue(shown.contains("Your progress: 0/"), shown);
+                        assertTrue(shown.contains("Still to do: "), shown);
+                        assertTrue(shown.contains("Community goal: 0/100"), shown);
+                    }
+                    case ANSWER -> {
+                        assertTrue(shown.contains("You do not have the right answer yet."), shown);
+                        assertTrue(shown.contains("Community goal: 0/100"), shown);
+                    }
+                }
+                controller.stop();
+            }
+        }
+    }
+
+    @Test
+    void rankingStatusShowsPrizesOwnPlaceAndWhatTheNextPlaceNeeds() {
+        controller.start(EventType.FISHING_DERBY);
+        Round round = controller.current();
+        for (int cast = 0; cast < 4; cast++) {
+            round.fish(ALEX, "Alex", cast, 64, 0, 0, 0, true);
+        }
+        round.fish(STEVE, "Steve", 0, 64, 0, 0, 0, false);
+
+        List<String> leader = EventCommands.status(controller, ALEX);
+        List<String> second = EventCommands.status(controller, STEVE);
+        List<String> console = EventCommands.status(controller, null);
+
+        assertTrue(leader.contains("You have 60 points, 1st place."), leader.toString());
+        assertTrue(second.contains("You have 5 points, 2nd place. You need 56 points more for 1st place."), second.toString());
+        assertTrue(console.stream().noneMatch(line -> line.startsWith("You have ")), console.toString());
+        for (List<String> lines : List.of(leader, second, console)) {
+            for (String prize : List.of("1st place: ", "2nd place: ", "3rd place: ", "Everyone else who scores: ")) {
+                assertEquals(1, lines.stream().filter(line -> line.startsWith(prize)).count(), lines.toString());
+            }
+            assertNoGoal(String.join("\n", lines));
+        }
+    }
+
+    @Test
+    void sixthPlaceIsNamedOnceWhileARankingEventRuns() {
+        UUID sixth = new UUID(0, 6);
+        controller.start(EventType.FISHING_DERBY);
+        for (int player = 1; player <= 6; player++) {
+            controller.current().fish(new UUID(0, player), "Player " + player, 0, 64, 0, 0, 0, false);
+        }
+        List<String> running = EventCommands.status(controller, sixth);
+        assertTrue(running.contains("You have 5 points, 6th place. You need 1 point more for 5th place."), running.toString());
+        assertTrue(running.contains("  5. Player 5: 5 points"), running.toString());
+        assertTrue(running.stream().noneMatch(line -> line.startsWith("  You are ")), running.toString());
+
+        controller.stop();
+        List<String> ended = EventCommands.status(controller, sixth);
+        assertTrue(ended.contains("  You are 6 with 5 points"), ended.toString());
+    }
+
+    @Test
+    void sixthPlaceKeepsItsOwnLineInAListEvent() {
+        UUID sixth = new UUID(0, 6);
+        controller.start(EventType.SCAVENGER_HUNT);
+        Round round = controller.current();
+        for (int player = 1; player <= 6; player++) {
+            round.submit(new UUID(0, player), "Player " + player, round.targets().getFirst());
+        }
+        String own = "  You are 6 with " + Presentation.points(round.score(sixth));
+
+        List<String> running = EventCommands.status(controller, sixth);
+        assertTrue(running.contains(own), running.toString());
+        controller.stop();
+        List<String> ended = EventCommands.status(controller, sixth);
+        assertTrue(ended.contains(own), ended.toString());
+    }
+
+    private static void assertNoGoal(String shown) {
+        for (String word : List.of("goal", "reward:", "for taking part only", "until you have", "everyone who reaches")) {
+            assertFalse(shown.toLowerCase(Locale.ROOT).contains(word), shown);
+        }
+        assertFalse(shown.matches("(?s).*\\d+/\\d+.*"), shown);
     }
 
     @Test

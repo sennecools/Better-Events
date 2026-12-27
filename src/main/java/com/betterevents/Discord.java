@@ -11,7 +11,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import net.neoforged.fml.ModList;
 import org.slf4j.Logger;
 
 final class Discord {
@@ -19,6 +21,7 @@ final class Discord {
     private static final int PODIUM_COLOR = 0xF1C40F;
     private static final int MAX_NAME = 64;
     private static final int MAX_PROMPT = 1000;
+    private static final int MAX_PRIZE = 500;
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final HttpClient CLIENT = HttpClient.newBuilder().connectTimeout(TIMEOUT).build();
@@ -31,7 +34,7 @@ final class Discord {
     }
 
     static void finished(Round round, Config config) {
-        send(config, podiumPayload(round, config.communityGoal(), Instant.now()));
+        send(config, podiumPayload(round, config, ModList.get()::isLoaded, Instant.now()));
     }
 
     private static void send(Config config, JsonObject payload) {
@@ -73,20 +76,29 @@ final class Discord {
         return payload(embed);
     }
 
-    static JsonObject podiumPayload(Round round, int communityGoal, Instant now) {
+    static JsonObject podiumPayload(Round round, Config config, Predicate<String> installed, Instant now) {
+        boolean ranking = round.type().mode() == EventType.Mode.RANKING;
         JsonObject embed = embed(Presentation.displayName(round.type()) + " results", PODIUM_COLOR, now);
         List<Round.Entry> podium = Presentation.podium(round);
         embed.addProperty("description", podium.isEmpty() ? "Nobody scored this time." : podium.stream()
             .map(entry -> "**#" + round.rank(entry.id()) + "** " + escape(entry.name(), MAX_NAME)
-                + " - " + Presentation.points(entry.points()))
+                + " - " + Presentation.points(entry.points())
+                + (ranking ? prize(EventText.reward(Rewards.earned(config, round, entry.id()), installed)) : ""))
             .collect(Collectors.joining("\n")));
         JsonArray fields = new JsonArray();
         fields.add(field("Participants", Integer.toString(round.standings().size())));
-        fields.add(field("Community total", communityGoal > 0
-            ? round.total() + " / " + communityGoal
-            : Integer.toString(round.total())));
+        if (!ranking) {
+            int goal = config.communityGoal(round.type());
+            fields.add(field("Community total", goal > 0
+                ? round.total() + " / " + goal
+                : Integer.toString(round.total())));
+        }
         embed.add("fields", fields);
         return payload(embed);
+    }
+
+    private static String prize(String reward) {
+        return reward.isEmpty() ? "" : " - " + escape(reward, MAX_PRIZE);
     }
 
     private static JsonObject embed(String title, int color, Instant timestamp) {

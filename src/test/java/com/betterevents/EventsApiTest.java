@@ -33,9 +33,14 @@ class EventsApiTest {
     private static final Config.Table REWARDS = new Config.Table(
             new Config.Reward(150, 100, Map.of("minecraft:clock", 1)),
             new Config.Reward(300, 150, Map.of("minecraft:clock", 3)),
-            new Config.Reward(50, 50, Map.of("minecraft:golden_carrot", 8)),
-            new Config.Reward(100, 50, Map.of("minecraft:experience_bottle", 8)));
+            new Config.Reward(25, 25, Map.of("minecraft:golden_carrot", 2)),
+            new Config.Reward(100, 50, Map.of("minecraft:experience_bottle", 8)),
+            new Config.Reward(500, 250, Map.of("minecraft:diamond", 5)),
+            new Config.Reward(300, 150, Map.of("minecraft:diamond", 3)),
+            new Config.Reward(150, 100, Map.of("minecraft:diamond", 1)));
     private static final String COMMUNITY = "Community goal (100 points)=100 coins, 50 XP, 8x Bottle o' Enchanting";
+    private static final int[] CATCHES = {17, 12, 9, 6, 6, 3, 1};
+    private static final UUID UNSCORED = new UUID(0, 99);
 
     private long now = START;
     private Controller controller = controller(config(100, REWARDS), 7);
@@ -45,8 +50,11 @@ class EventsApiTest {
     }
 
     private static Config config(String profile, int communityGoal, Config.Table rewards) {
-        return new Config(profile, 30, 10, 90, 2, communityGoal, 15, "", Config.defaults().goals(),
-                Map.of(profile, rewards));
+        return new Config(profile, 30, 10, 90, 2, communityGoal, 15, "", Map.of(profile, rewards));
+    }
+
+    private static Config.Table everyTier(Config.Reward reward) {
+        return new Config.Table(reward, reward, reward, reward, reward, reward, reward);
     }
 
     private Controller controller(Config config, long seed) {
@@ -66,6 +74,17 @@ class EventsApiTest {
         return controller.current();
     }
 
+    /** Player 1 gets the first number of catches, player 2 the second and so on; each catch is 5 points. */
+    private Round derby(int... catches) {
+        Round round = start(EventType.FISHING_DERBY);
+        for (int player = 1; player <= catches.length; player++) {
+            for (int cast = 0; cast < catches[player - 1]; cast++) {
+                round.fish(new UUID(0, player), "Player" + player, cast, 0, 0, 0, 0, false);
+            }
+        }
+        return round;
+    }
+
     private JsonObject snapshot(UUID player) {
         return EventsApi.snapshot(controller, player, EVERY_MOD);
     }
@@ -79,6 +98,12 @@ class EventsApiTest {
         JsonArray array = json.getAsJsonArray(key);
         array.forEach(row -> rows.add(text(row.getAsJsonObject(), "name") + "=" + text(row.getAsJsonObject(), value)));
         return rows;
+    }
+
+    /** Every reward row as "mode place", with "-" for a row without a place. */
+    private static List<String> places(JsonObject json) {
+        return objects(json, "rewards").stream()
+                .map(row -> text(row, "mode") + " " + (row.has("place") ? text(row, "place") : "-")).toList();
     }
 
     private static List<JsonObject> objects(JsonObject json, String key) {
@@ -134,6 +159,7 @@ class EventsApiTest {
         assertEquals("word_scramble", text(json, "id"));
         assertEquals(Long.toString(START), text(json, "round"));
         assertEquals("Word Scramble", text(json, "title"));
+        assertEquals("answer", text(json, "mode"));
         assertEquals(72, json.get("remaining").getAsLong());
         assertEquals(90, json.get("duration").getAsLong());
         assertEquals(EventText.task(round), text(json, "task"));
@@ -148,7 +174,8 @@ class EventsApiTest {
         assertFalse(json.get("canSubmit").getAsBoolean());
         assertEquals("150 coins, 100 XP, 1x Clock", text(json, "reward"));
         assertEquals(List.of("Right answer=150 coins, 100 XP, 1x Clock", COMMUNITY), rows(json, "rewards", "value"));
-        for (String absent : List.of("rank", "answer", "steps", "partReward", "next", "lastTitle", "lastAnswer")) {
+        assertEquals(List.of("answer -", "answer -"), places(json));
+        for (String absent : List.of("rank", "answer", "steps", "partReward", "ahead", "next", "lastTitle", "lastMode", "lastAnswer")) {
             assertFalse(json.has(absent), absent);
         }
     }
@@ -238,13 +265,16 @@ class EventsApiTest {
         assertEquals(round.targets().size(), json.get("goal").getAsInt());
         assertEquals(1, json.get("progress").getAsInt());
         assertEquals("items", text(json, "goalUnit"));
+        assertEquals("finish", text(json, "mode"));
+        assertFalse(json.has("ahead"));
         assertEquals(EventText.how(EventType.SCAVENGER_HUNT), text(json, "how"));
         assertTrue(json.get("canSubmit").getAsBoolean());
         assertFalse(json.get("canAnswer").getAsBoolean());
         assertEquals("300 coins, 150 XP, 3x Clock", text(json, "reward"));
-        assertEquals("50 coins, 50 XP, 8x Golden Carrot", text(json, "partReward"));
-        assertEquals(List.of("Reach the goal=300 coins, 150 XP, 3x Clock", "Take part=50 coins, 50 XP, 8x Golden Carrot",
+        assertEquals("25 coins, 25 XP, 2x Golden Carrot", text(json, "partReward"));
+        assertEquals(List.of("Finish the list=300 coins, 150 XP, 3x Clock", "Take part=25 coins, 25 XP, 2x Golden Carrot",
                 COMMUNITY), rows(json, "rewards", "value"));
+        assertEquals(List.of("finish -", "finish 0", "finish -"), places(json));
 
         round.targets().forEach(target -> round.submit(ALEX, "Alex", target));
         assertTrue(snapshot(ALEX).get("reached").getAsBoolean());
@@ -317,16 +347,15 @@ class EventsApiTest {
     void theCommunityTotalMayPassItsGoal() {
         controller = controller(config(20, REWARDS), 7);
         assertFalse(snapshot(STEVE).has("community"));
-        Round round = start(EventType.FISHING_DERBY);
+        Round round = start(EventType.SCAVENGER_HUNT);
         assertEquals("{\"points\":0,\"goal\":20}", snapshot(STEVE).get("community").toString());
-        round.fish(ALEX, "Alex", 0, 0, 0, 0, 0, true);
-        round.fish(ALEX, "Alex", 1, 0, 0, 0, 0, true);
+        round.targets().subList(0, 3).forEach(target -> round.submit(ALEX, "Alex", target));
         controller.reload(config(0, REWARDS));
         assertEquals("{\"points\":30,\"goal\":20}", snapshot(STEVE).get("community").toString());
 
         controller.stop();
         assertFalse(snapshot(STEVE).has("community"));
-        start(EventType.FISHING_DERBY);
+        start(EventType.SCAVENGER_HUNT);
         assertFalse(snapshot(STEVE).has("community"));
     }
 
@@ -340,10 +369,7 @@ class EventsApiTest {
         controller.stop();
         assertFalse(snapshot(STEVE).has("scorers"));
 
-        Round fishing = start(EventType.FISHING_DERBY);
-        for (int player = 1; player <= 7; player++) {
-            fishing.fish(new UUID(0, player), "Player" + player, 0, 0, 0, 0, 0, false);
-        }
+        derby(1, 1, 1, 1, 1, 1, 1);
         JsonObject json = snapshot(ALEX);
         assertEquals(7, json.get("scorers").getAsInt());
         assertEquals(5, json.getAsJsonArray("top").size());
@@ -352,16 +378,145 @@ class EventsApiTest {
     }
 
     @Test
-    void pointsEventCountsTowardsItsGoal() {
-        Round round = start(EventType.FISHING_DERBY);
-        round.fish(ALEX, "Alex", 0, 0, 0, 0, 0, true);
+    void aRankingEventHasPlacesInsteadOfAGoal() {
+        derby(CATCHES);
+        JsonObject json = snapshot(new UUID(0, 4));
+
+        assertEquals(Set.of("id", "round", "title", "mode", "remaining", "duration", "task", "how", "objective", "score", "rank",
+                "top", "scorers", "ahead", "canAnswer", "canSubmit", "partReward", "rewards", "types"), json.keySet());
+        assertEquals("ranking", text(json, "mode"));
+        assertEquals(30, json.get("score").getAsInt());
+        assertEquals(4, json.get("rank").getAsInt());
+        assertEquals(7, json.get("scorers").getAsInt());
+        assertFalse(json.get("canAnswer").getAsBoolean());
+        assertEquals("25 coins, 25 XP, 2x Golden Carrot", text(json, "partReward"));
+        assertEquals(List.of("1st place=500 coins, 250 XP, 5x Diamond", "2nd place=300 coins, 150 XP, 3x Diamond",
+                "3rd place=150 coins, 100 XP, 1x Diamond", "Take part=25 coins, 25 XP, 2x Golden Carrot"),
+                rows(json, "rewards", "value"));
+        assertEquals(List.of("ranking 1", "ranking 2", "ranking 3", "ranking 0"), places(json));
+        for (JsonObject row : objects(json, "top")) {
+            assertEquals(Set.of("name", "value"), row.keySet());
+        }
+    }
+
+    @Test
+    void everyTypeSendsAGoalOnlyWhenItHasOne() {
+        for (EventType type : EventType.values()) {
+            controller = controller(config(type.allowed("atm10") ? "atm10" : "allthemons", 100, REWARDS), 7);
+            start(type);
+            JsonObject json = snapshot(ALEX);
+            boolean ranking = type.mode() == EventType.Mode.RANKING;
+
+            assertEquals(type.mode().id(), text(json, "mode"));
+            for (String key : List.of("goal", "goalUnit", "progress", "reached", "community", "reward")) {
+                assertEquals(!ranking, json.has(key), type + " " + key);
+            }
+            assertEquals(ranking, json.has("ahead"), type::toString);
+            assertEquals(type.mode() == EventType.Mode.FINISH, json.has("steps"), type::toString);
+            assertEquals(type.mode() != EventType.Mode.ANSWER, json.has("partReward"), type::toString);
+            if (ranking) {
+                String shown = json.toString().toLowerCase(Locale.ROOT);
+                for (String wrong : List.of("goal", "until you", "everyone who", "/50")) {
+                    assertFalse(shown.contains(wrong), shown);
+                }
+            }
+        }
+    }
+
+    @Test
+    void aheadIsTheNextPlaceAndWhatItTakes() {
+        derby(CATCHES);
+        assertFalse(snapshot(ALEX).has("ahead"));
+        assertEquals("{\"place\":1,\"points\":26}", snapshot(STEVE).get("ahead").toString());
+        assertEquals("{\"place\":3,\"points\":16}", snapshot(new UUID(0, 4)).get("ahead").toString());
+        assertEquals("{\"place\":4,\"points\":1}", snapshot(new UUID(0, 5)).get("ahead").toString());
+        assertEquals("{\"place\":3,\"points\":46}", snapshot(UNSCORED).get("ahead").toString());
+        assertFalse(snapshot(UNSCORED).has("rank"));
+        controller.stop();
+
+        for (int[] catches : new int[][]{{}, {3}, {3, 2}}) {
+            derby(catches);
+            assertEquals("{\"place\":" + (catches.length + 1) + ",\"points\":1}", snapshot(UNSCORED).get("ahead").toString());
+            controller.stop();
+        }
+    }
+
+    @Test
+    void afterARankingEventAScorerSeesTheOwnResult() {
+        derby(CATCHES);
+        controller.stop();
+        List<Config.Reward> earned = List.of(REWARDS.first(), REWARDS.second(), REWARDS.third(), REWARDS.participation(),
+                REWARDS.participation(), REWARDS.participation(), REWARDS.participation());
+        for (int player = 1; player <= CATCHES.length; player++) {
+            JsonObject json = snapshot(new UUID(0, player));
+            assertEquals(Set.of("next", "canSubmit", "rewards", "types", "lastTitle", "lastMode", "lastTop", "lastScorers",
+                    "lastRank", "lastScore", "lastReward"), json.keySet());
+            assertEquals(player, json.get("lastRank").getAsInt());
+            assertEquals(5 * CATCHES[player - 1], json.get("lastScore").getAsInt());
+            assertEquals(earned.get(player - 1), reward(json.getAsJsonObject("lastReward")));
+        }
+
+        JsonObject sixth = snapshot(new UUID(0, 6));
+        assertEquals("ranking", text(sixth, "lastMode"));
+        assertEquals(7, sixth.get("lastScorers").getAsInt());
+        assertEquals(List.of("Player1=1", "Player2=2", "Player3=3", "Player4=4", "Player5=5"), rows(sixth, "lastTop", "place"));
+        assertEquals("{\"coins\":25,\"xp\":25,\"items\":[{\"id\":\"minecraft:golden_carrot\",\"count\":2}]}",
+                sixth.get("lastReward").toString());
+    }
+
+    @Test
+    void afterARankingEventAnUnscoredReaderSeesNoOwnResult() {
+        derby(CATCHES);
+        controller.stop();
+        assertEquals(Set.of("next", "canSubmit", "rewards", "types", "lastTitle", "lastMode", "lastTop", "lastScorers"),
+                snapshot(UNSCORED).keySet());
+
+        derby();
+        controller.stop();
+        assertEquals(0, snapshot(UNSCORED).get("lastScorers").getAsInt());
+        assertTrue(snapshot(UNSCORED).getAsJsonArray("lastTop").isEmpty());
+    }
+
+    @Test
+    void otherEventsLeaveNoRankingResult() {
+        for (EventType type : List.of(EventType.SCAVENGER_HUNT, EventType.TRIVIA)) {
+            Round round = start(type);
+            round.targets().forEach(target -> round.submit(ALEX, "Alex", target));
+            round.answer(ALEX, "Alex", round.solution());
+            controller.stop();
+            JsonObject json = snapshot(ALEX);
+
+            assertEquals(type.mode().id(), text(json, "lastMode"));
+            assertEquals(List.of("Alex=1"), rows(json, "lastTop", "place"));
+            for (String absent : List.of("lastScorers", "lastRank", "lastScore", "lastReward")) {
+                assertFalse(json.has(absent), absent);
+            }
+        }
+    }
+
+    @Test
+    void theLastRewardIsWhatWasPaidThen() {
+        derby(CATCHES);
+        controller.reload(config(0, everyTier(Config.Reward.NONE)));
+        controller.stop();
+        assertEquals(REWARDS.first(), reward(snapshot(ALEX).getAsJsonObject("lastReward")));
+
+        controller.reload(config(0, everyTier(new Config.Reward(7, 0, Map.of()))));
+        start(EventType.TRIVIA);
+        assertEquals(REWARDS.first(), reward(snapshot(ALEX).getAsJsonObject("lastReward")));
+        assertEquals("{\"items\":[{\"id\":\"minecraft:diamond\",\"count\":5}]}",
+                EventsApi.snapshot(controller, ALEX, NO_MOD).get("lastReward").toString());
+    }
+
+    @Test
+    void aLastRewardThatCannotBeSentIsLeftOut() {
+        controller = controller(config(0, everyTier(itemKinds(9))), 7);
+        derby(1);
+        controller.stop();
         JsonObject json = snapshot(ALEX);
 
-        assertEquals(controller.activeConfig().pointsGoal(EventType.FISHING_DERBY), json.get("goal").getAsInt());
-        assertEquals(round.score(ALEX), json.get("progress").getAsInt());
-        assertEquals("points", text(json, "goalUnit"));
-        assertFalse(json.has("steps"));
-        assertFalse(json.has("answer"));
+        assertEquals(1, json.get("lastRank").getAsInt());
+        assertFalse(json.has("lastReward"));
     }
 
     @Test
@@ -374,9 +529,19 @@ class EventsApiTest {
         assertEquals(kinds.stream().map(type -> Presentation.displayName(type) + "=" + type.id()).toList(), rows(json, "types", "id"));
         assertEquals(kinds.stream().map(type -> Presentation.displayName(type) + "=" + EventText.about(type)).toList(),
                 rows(json, "types", "about"));
-        assertEquals(List.of("Word Scramble and Trivia=150 coins, 100 XP, 1x Clock",
-                "Other events: reach the goal=300 coins, 150 XP, 3x Clock",
-                "Other events: take part=50 coins, 50 XP, 8x Golden Carrot", COMMUNITY), rows(json, "rewards", "value"));
+        assertEquals(kinds.stream().map(type -> Presentation.displayName(type) + "=" + type.mode().id()).toList(),
+                rows(json, "types", "mode"));
+        assertEquals(List.of("Points events: 1st place=500 coins, 250 XP, 5x Diamond",
+                "Points events: 2nd place=300 coins, 150 XP, 3x Diamond",
+                "Points events: 3rd place=150 coins, 100 XP, 1x Diamond",
+                "Points events: take part=25 coins, 25 XP, 2x Golden Carrot",
+                "Lists: finish everything=300 coins, 150 XP, 3x Clock",
+                "Lists: take part=25 coins, 25 XP, 2x Golden Carrot",
+                "Lists: community goal (100 points)=100 coins, 50 XP, 8x Bottle o' Enchanting",
+                "Quizzes: right answer=150 coins, 100 XP, 1x Clock",
+                "Quizzes: community goal (100 points)=100 coins, 50 XP, 8x Bottle o' Enchanting"), rows(json, "rewards", "value"));
+        assertEquals(List.of("ranking 1", "ranking 2", "ranking 3", "ranking 0", "finish -", "finish 0", "finish -",
+                "answer -", "answer -"), places(json));
         for (String live : List.of("title", "id", "round", "task", "goal", "canAnswer", "reward", "lastTitle", "lastTop", "lastAnswer")) {
             assertFalse(json.has(live), live);
         }
@@ -384,40 +549,47 @@ class EventsApiTest {
 
     @Test
     void onlyRewardsThatCanBePaidArePromised() {
-        assertEquals(List.of("Word Scramble and Trivia=1x Clock", "Other events: reach the goal=3x Clock",
-                        "Other events: take part=8x Golden Carrot", "Community goal (100 points)=8x Bottle o' Enchanting"),
+        assertEquals(List.of("Points events: 1st place=5x Diamond", "Points events: 2nd place=3x Diamond",
+                        "Points events: 3rd place=1x Diamond", "Points events: take part=2x Golden Carrot",
+                        "Lists: finish everything=3x Clock", "Lists: take part=2x Golden Carrot",
+                        "Lists: community goal (100 points)=8x Bottle o' Enchanting", "Quizzes: right answer=1x Clock",
+                        "Quizzes: community goal (100 points)=8x Bottle o' Enchanting"),
                 rows(EventsApi.snapshot(controller, ALEX, NO_MOD), "rewards", "value"));
-        assertEquals("Word Scramble and Trivia=100 XP, 1x Clock",
+        assertEquals("Points events: 1st place=250 XP, 5x Diamond",
                 rows(EventsApi.snapshot(controller, ALEX, "betterleveling"::equals), "rewards", "value").getFirst());
 
         Config.Reward missing = new Config.Reward(0, 0, Map.of("missing:item", 1));
-        controller = controller(config(100, new Config.Table(REWARDS.quiz(), missing, Config.Reward.NONE, missing)), 7);
-        assertEquals(List.of("Word Scramble and Trivia=150 coins, 100 XP, 1x Clock"), rows(snapshot(ALEX), "rewards", "value"));
+        controller = controller(config(100, new Config.Table(REWARDS.quiz(), missing, Config.Reward.NONE, missing,
+                missing, REWARDS.second(), Config.Reward.NONE)), 7);
+        assertEquals(List.of("Points events: 2nd place=300 coins, 150 XP, 3x Diamond",
+                "Quizzes: right answer=150 coins, 100 XP, 1x Clock"), rows(snapshot(ALEX), "rewards", "value"));
+        assertEquals(List.of("ranking 2", "answer -"), places(snapshot(ALEX)));
     }
 
     @Test
     void rewardPartsHoldOnlyWhatCanBePaid() {
-        String clock = "\"items\":[{\"id\":\"minecraft:clock\",\"count\":1}]}";
-        assertEquals("{\"coins\":150,\"xp\":100," + clock, parts(EVERY_MOD));
-        assertEquals("{\"coins\":150," + clock, parts("simpleeconomy"::equals));
-        assertEquals("{\"xp\":100," + clock, parts("betterleveling"::equals));
-        assertEquals("{" + clock, parts(NO_MOD));
+        String diamonds = "\"items\":[{\"id\":\"minecraft:diamond\",\"count\":5}]}";
+        assertEquals("{\"coins\":500,\"xp\":250," + diamonds, parts(EVERY_MOD));
+        assertEquals("{\"coins\":500," + diamonds, parts("simpleeconomy"::equals));
+        assertEquals("{\"xp\":250," + diamonds, parts("betterleveling"::equals));
+        assertEquals("{" + diamonds, parts(NO_MOD));
 
         Config.Reward missing = new Config.Reward(5, 0, Map.of("missing:item", 1));
-        controller = controller(config(0, new Config.Table(missing, missing, missing, missing)), 7);
+        controller = controller(config(0, everyTier(missing)), 7);
         assertEquals("{\"coins\":5,\"items\":[]}", parts(EVERY_MOD));
     }
 
     @Test
     void rewardPartsAgreeWithTheText() {
         List<Predicate<String>> servers = List.of(EVERY_MOD, NO_MOD, "simpleeconomy"::equals, "betterleveling"::equals);
-        for (EventType type : List.of(EventType.TRIVIA, EventType.SCAVENGER_HUNT)) {
+        Map<EventType, Integer> running = Map.of(EventType.TRIVIA, 2, EventType.SCAVENGER_HUNT, 3, EventType.FISHING_DERBY, 4);
+        for (EventType type : running.keySet()) {
             for (Predicate<String> installed : servers) {
                 List<JsonObject> rows = objects(EventsApi.snapshot(controller, ALEX, installed), "rewards");
                 start(type);
                 rows.addAll(objects(EventsApi.snapshot(controller, ALEX, installed), "rewards"));
                 controller.stop();
-                assertEquals(type.flash() ? 6 : 7, rows.size());
+                assertEquals(9 + running.get(type), rows.size());
                 for (JsonObject row : rows) {
                     assertEquals(text(row, "value"), EventText.amounts(reward(row.getAsJsonObject("parts"))));
                 }
@@ -427,8 +599,8 @@ class EventsApiTest {
 
     @Test
     void aLongRewardIsNeverSentByHalf() {
-        controller = controller(config(0, new Config.Table(itemKinds(8), itemKinds(9), itemKinds(8, "missing:item"),
-                Config.Reward.NONE)), 7);
+        controller = controller(config(0, new Config.Table(Config.Reward.NONE, Config.Reward.NONE, itemKinds(8, "missing:item"),
+                Config.Reward.NONE, itemKinds(8), itemKinds(9), Config.Reward.NONE)), 7);
         List<JsonObject> rows = objects(snapshot(ALEX), "rewards");
 
         assertEquals(itemKinds(8), reward(rows.get(0).getAsJsonObject("parts")));
@@ -450,7 +622,7 @@ class EventsApiTest {
     @Test
     void aReloadDoesNotChangeWhatTheRunningEventPromises() {
         start(EventType.TRIVIA);
-        controller.reload(config(0, new Config.Table(Config.Reward.NONE, Config.Reward.NONE, Config.Reward.NONE, Config.Reward.NONE)));
+        controller.reload(config(0, everyTier(Config.Reward.NONE)));
         assertEquals(List.of("Right answer=150 coins, 100 XP, 1x Clock", COMMUNITY), rows(snapshot(ALEX), "rewards", "value"));
 
         controller.stop();
@@ -467,7 +639,7 @@ class EventsApiTest {
 
         assertTrue(running.contains(Presentation.instructions(round)));
         assertTrue(running.contains("Reward: 3x Clock"), running::toString);
-        assertTrue(running.contains("For taking part only: 8x Golden Carrot"), running::toString);
+        assertTrue(running.contains("For taking part only: 2x Golden Carrot"), running::toString);
         assertTrue(progress.startsWith("Your progress: 1/" + round.goal() + " items. Still to do: "), progress);
         assertFalse(progress.contains(Presentation.targetName(found)), progress);
         assertTrue(progress.contains(Presentation.targetName(round.targets().getLast())), progress);

@@ -6,6 +6,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.fml.ModList;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
@@ -16,6 +17,8 @@ import java.util.function.Predicate;
 /** The Events tab of Better-UI, which finds these methods by reflection. Server thread only. */
 public final class EventsApi {
     private static final int TOP_SIZE = 5;
+    private static final int PRIZE_PLACES = 3;
+    private static final int TAKE_PART = 0;
     private static final int MAX_ITEM_KINDS = 8;
     private static final int MAX_ID_LENGTH = 128;
 
@@ -52,8 +55,7 @@ public final class EventsApi {
         json.add("rewards", rewards(controller.activeConfig(), round, installed));
         json.add("types", types(controller, round == null));
         if (last != null) {
-            json.addProperty("lastTitle", Presentation.displayName(last.type()));
-            json.add("lastTop", top(last.standings()));
+            addLast(json, controller.lastConfig(), last, player, installed);
         }
         return json;
     }
@@ -63,22 +65,16 @@ public final class EventsApi {
         return Arrays.stream(EventType.values()).filter(controller::allowed).filter(Cobblemon::available).toList();
     }
 
-    /** Whether the goal is to finish the list of targets. */
-    static boolean checklist(EventType type) {
-        return switch (type) {
-            case SCAVENGER_HUNT, PRECISION_CRAFT, VARIETY_MOB_BOUNTY -> true;
-            default -> false;
-        };
-    }
-
     private static void addRound(JsonObject json, Controller controller, Round round, UUID player,
                                  Predicate<String> installed) {
         EventType type = round.type();
+        EventType.Mode mode = type.mode();
         Config config = controller.activeConfig();
         long left = round.endMillis() - controller.now();
         json.addProperty("id", type.id());
         json.addProperty("round", Long.toString(round.startMillis()));
         json.addProperty("title", Presentation.displayName(type));
+        json.addProperty("mode", mode.id());
         json.addProperty("remaining", Presentation.secondsLeft(left));
         json.addProperty("duration", Presentation.secondsLeft(round.endMillis() - round.startMillis()));
         json.addProperty("task", EventText.task(round));
@@ -97,17 +93,26 @@ public final class EventsApi {
         List<Round.Entry> standings = round.standings();
         json.add("top", top(standings));
         json.addProperty("scorers", standings.size());
-        if (config.communityGoal() > 0) {
+        round.ahead(player).ifPresent(next -> {
+            JsonObject ahead = new JsonObject();
+            ahead.addProperty("place", next.place());
+            ahead.addProperty("points", next.points());
+            json.add("ahead", ahead);
+        });
+        int communityGoal = config.communityGoal(type);
+        if (communityGoal > 0) {
             JsonObject community = new JsonObject();
             community.addProperty("points", round.total());
-            community.addProperty("goal", config.communityGoal());
+            community.addProperty("goal", communityGoal);
             json.add("community", community);
         }
-        json.addProperty("goal", round.goal());
-        json.addProperty("progress", round.progress(player));
-        json.addProperty("goalUnit", EventText.goalUnit(type));
-        json.addProperty("reached", round.reached(player));
-        if (checklist(type)) {
+        if (mode != EventType.Mode.RANKING) {
+            json.addProperty("goal", round.goal());
+            json.addProperty("progress", round.progress(player));
+            json.addProperty("goalUnit", EventText.goalUnit(type));
+            json.addProperty("reached", round.reached(player));
+        }
+        if (mode == EventType.Mode.FINISH) {
             json.add("steps", steps(round, player));
         }
 
@@ -120,9 +125,37 @@ public final class EventsApi {
             json.add("answer", answer);
         }
 
-        json.addProperty("reward", EventText.reward(config.goalReward(type), installed));
-        if (!type.flash()) {
+        // Better-UI up to 3.6.0 shows this as the reward for everyone who reaches the goal.
+        if (mode != EventType.Mode.RANKING) {
+            json.addProperty("reward", EventText.reward(config.goalReward(type), installed));
+        }
+        if (mode != EventType.Mode.ANSWER) {
             json.addProperty("partReward", EventText.reward(config.activeRewards().participation(), installed));
+        }
+    }
+
+    private static void addLast(JsonObject json, Config config, Round last, UUID player, Predicate<String> installed) {
+        EventType.Mode mode = last.type().mode();
+        List<Round.Entry> standings = last.standings();
+        json.addProperty("lastTitle", Presentation.displayName(last.type()));
+        json.addProperty("lastMode", mode.id());
+        JsonArray top = top(standings);
+        for (int index = 0; index < top.size(); index++) {
+            top.get(index).getAsJsonObject().addProperty("place", index + 1);
+        }
+        json.add("lastTop", top);
+        if (mode != EventType.Mode.RANKING) {
+            return;
+        }
+        json.addProperty("lastScorers", standings.size());
+        int score = last.score(player);
+        if (score > 0) {
+            json.addProperty("lastRank", last.rank(player));
+            json.addProperty("lastScore", score);
+            JsonObject earned = parts(EventText.payable(Rewards.earned(config, last, player), installed));
+            if (earned != null) {
+                json.add("lastReward", earned);
+            }
         }
     }
 
@@ -176,34 +209,69 @@ public final class EventsApi {
     }
 
     private static JsonArray rewards(Config config, Round round, Predicate<String> installed) {
-        Config.Table table = config.activeRewards();
         JsonArray rewards = new JsonArray();
-        if (round == null) {
-            addReward(rewards, "Word Scramble and Trivia", table.quiz(), installed);
-            addReward(rewards, "Other events: reach the goal", table.event(), installed);
-            addReward(rewards, "Other events: take part", table.participation(), installed);
-        } else if (round.type().flash()) {
-            addReward(rewards, "Right answer", config.goalReward(round.type()), installed);
-        } else {
-            addReward(rewards, "Reach the goal", config.goalReward(round.type()), installed);
-            addReward(rewards, "Take part", table.participation(), installed);
-        }
-        if (config.communityGoal() > 0) {
-            addReward(rewards, "Community goal (" + config.communityGoal() + " points)", table.communityGoal(), installed);
+        boolean idle = round == null;
+        List<EventType.Mode> modes = idle
+                ? List.of(EventType.Mode.RANKING, EventType.Mode.FINISH, EventType.Mode.ANSWER)
+                : List.of(round.type().mode());
+        for (EventType.Mode mode : modes) {
+            for (RewardRow row : rewardRows(config, mode, idle)) {
+                addReward(rewards, mode, row, installed);
+            }
         }
         return rewards;
     }
 
-    private static void addReward(JsonArray rewards, String name, Config.Reward reward, Predicate<String> installed) {
-        Config.Reward payable = EventText.payable(reward, installed);
+    /** One line of the reward list; the place is null when the reward does not depend on it. */
+    private record RewardRow(String name, Integer place, Config.Reward reward) {
+    }
+
+    // Older Better-UI versions show the idle rows of all modes in one list, so there each name says which events it is for.
+    private static List<RewardRow> rewardRows(Config config, EventType.Mode mode, boolean idle) {
+        Config.Table table = config.activeRewards();
+        List<RewardRow> rows = new ArrayList<>();
+        switch (mode) {
+            case RANKING -> {
+                for (int place = 1; place <= PRIZE_PLACES; place++) {
+                    String name = EventText.ordinal(place) + " place";
+                    rows.add(new RewardRow(idle ? "Points events: " + name : name, place, table.place(place)));
+                }
+                rows.add(new RewardRow(idle ? "Points events: take part" : "Take part", TAKE_PART, table.participation()));
+            }
+            case FINISH -> {
+                rows.add(new RewardRow(idle ? "Lists: finish everything" : "Finish the list", null, table.event()));
+                rows.add(new RewardRow(idle ? "Lists: take part" : "Take part", TAKE_PART, table.participation()));
+                addCommunityGoal(rows, idle ? "Lists: community goal" : "Community goal", config);
+            }
+            case ANSWER -> {
+                rows.add(new RewardRow(idle ? "Quizzes: right answer" : "Right answer", null, table.quiz()));
+                addCommunityGoal(rows, idle ? "Quizzes: community goal" : "Community goal", config);
+            }
+        }
+        return rows;
+    }
+
+    private static void addCommunityGoal(List<RewardRow> rows, String name, Config config) {
+        int goal = config.communityGoal();
+        if (goal > 0) {
+            rows.add(new RewardRow(name + " (" + goal + " points)", null, config.activeRewards().communityGoal()));
+        }
+    }
+
+    private static void addReward(JsonArray rewards, EventType.Mode mode, RewardRow reward, Predicate<String> installed) {
+        Config.Reward payable = EventText.payable(reward.reward(), installed);
         String value = EventText.amounts(payable);
         if (value.isEmpty()) {
             return;
         }
-        JsonObject row = row(name, value);
+        JsonObject row = row(reward.name(), value);
         JsonObject parts = parts(payable);
         if (parts != null) {
             row.add("parts", parts);
+        }
+        row.addProperty("mode", mode.id());
+        if (reward.place() != null) {
+            row.addProperty("place", reward.place());
         }
         rewards.add(row);
     }
@@ -242,6 +310,7 @@ public final class EventsApi {
             row.addProperty("name", Presentation.displayName(type));
             if (explained) {
                 row.addProperty("id", type.id());
+                row.addProperty("mode", type.mode().id());
                 row.addProperty("about", EventText.about(type));
             }
             types.add(row);

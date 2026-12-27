@@ -259,6 +259,60 @@ class PendingRewardsTest {
     }
 
     @Test
+    void rewardsSavedByAnEarlierVersionArePaidOnceAndTheFileFormatIsUnchanged() throws IOException {
+        String alexKey = "betterevents:1766790000000:fishing_derby:00000000-0000-0000-0000-000000000001";
+        String samKey = "betterevents:1766797200000:trivia:00000000-0000-0000-0000-000000000002";
+        String version120 = """
+                {
+                  "betterevents:1766790000000:fishing_derby:00000000-0000-0000-0000-000000000001": {
+                    "player": "00000000-0000-0000-0000-000000000001",
+                    "event": "fishing_derby",
+                    "coins": 50,
+                    "xp": 50,
+                    "xpSent": false,
+                    "items": {
+                      "minecraft:diamond": 2,
+                      "minecraft:apple": 8
+                    }
+                  },
+                  "betterevents:1766797200000:trivia:00000000-0000-0000-0000-000000000002": {
+                    "player": "00000000-0000-0000-0000-000000000002",
+                    "event": "trivia",
+                    "coins": 0,
+                    "xp": 100,
+                    "xpSent": false,
+                    "items": {
+                      "minecraft:diamond": 1
+                    }
+                  }
+                }
+                """;
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, version120);
+
+        PendingRewards pending = restart();
+        assertEquals(Map.of(
+                alexKey, new Debt(ALEX, "fishing_derby", 50, 50, false, Map.of(DIAMOND, 2, APPLE, 8)),
+                samKey, new Debt(SAM, "trivia", 0, 100, false, Map.of(DIAMOND, 1))), pending.debts());
+        pending.add(Map.of());
+        assertEquals(version120, saved());
+
+        cashier.online.addAll(List.of(ALEX, SAM));
+        pending.settleAll(cashier);
+        pending.settleAll(cashier);
+        restart().settleAll(cashier);
+
+        assertEquals(List.of(alexKey), cashier.deposits);
+        assertEquals(50, cashier.coins(ALEX));
+        assertEquals(50, cashier.xp(ALEX));
+        assertEquals(Map.of(DIAMOND, 2, APPLE, 8), cashier.items(ALEX));
+        assertEquals(0, cashier.coins(SAM));
+        assertEquals(100, cashier.xp(SAM));
+        assertEquals(Map.of(DIAMOND, 1), cashier.items(SAM));
+        assertTrue(restart().debts().isEmpty());
+    }
+
+    @Test
     void anUnreadableFileIsKeptAsideAndNewRewardsStillWork() throws IOException {
         Files.createDirectories(file.getParent());
         Files.writeString(file, "{\"round:alex\": {\"player\"");

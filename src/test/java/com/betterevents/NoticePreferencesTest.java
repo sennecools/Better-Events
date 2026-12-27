@@ -39,6 +39,7 @@ import net.minecraft.world.BossEvent;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.storage.LevelStorageSource;
+import net.neoforged.fml.ModList;
 import net.neoforged.neoforge.server.ServerLifecycleHooks;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -50,7 +51,6 @@ import org.junit.jupiter.api.io.TempDir;
 /** Sends the notices of an event to real server players and looks at the packets that leave. */
 class NoticePreferencesTest {
     private static final int LENGTH = 100_000;
-    private static final int GOAL = 2;
 
     /** Stands in for com.senne.betterui.Notices, with its "Only the important ones" mode. */
     public static final class FakeNotices {
@@ -155,7 +155,7 @@ class NoticePreferencesTest {
 
     private void play(EventType type) {
         long start = System.currentTimeMillis();
-        round = new Round(type, "allthemons", start, start + LENGTH, new Random(1), GOAL);
+        round = new Round(type, "allthemons", start, start + LENGTH, new Random(1));
     }
 
     private void choose(String kind, boolean on) {
@@ -213,7 +213,7 @@ class NoticePreferencesTest {
         assertEquals(List.of("sound", "title"), tick(LENGTH - 3_000));
         presentation.feedback(player, round.harvest(player.getUUID(), "Alex"));
         assertEquals(List.of("progress", "sound"), received());
-        assertEquals(List.of("bar off", "chat", "sound", "firework", "firework", "firework"), finish());
+        assertEquals(List.of("bar off", "chat", "chat", "sound", "firework", "firework", "firework"), finish());
     }
 
     @Test
@@ -248,6 +248,36 @@ class NoticePreferencesTest {
 
         assertEquals(List.of("title", "sound", "bar on"), start());
         assertEquals(List.of("bar off"), finish());
+    }
+
+    @Test
+    void withoutChatAScorerStillReadsTheirOwnResult() {
+        choose(NoticePreferences.CHAT, false);
+        start();
+        round.harvest(player.getUUID(), "Alex");
+        received();
+        presentation.finish(round, Config.defaults());
+        assertEquals(List.of("[Events] " + EventText.ownResult(Config.defaults(), round, player.getUUID(),
+            ModList.get()::isLoaded)), chatLines());
+    }
+
+    @Test
+    void onlyARankingEventTellsPlayersTheirOwnResult() {
+        choose(NoticePreferences.FIREWORKS, false);
+        play(EventType.WORD_SCRAMBLE);
+        start();
+        round.answer(player.getUUID(), "Alex", round.solution());
+        assertEquals(List.of("bar off", "chat"), finish());
+    }
+
+    private List<String> chatLines() {
+        List<String> lines = new ArrayList<>();
+        for (Object message = channel.readOutbound(); message != null; message = channel.readOutbound()) {
+            if (message instanceof ClientboundSystemChatPacket line && !line.overlay()) {
+                lines.add(line.content().getString());
+            }
+        }
+        return lines;
     }
 
     @Test
@@ -321,7 +351,7 @@ class NoticePreferencesTest {
         choose(NoticePreferences.FIREWORKS, false);
         start();
         round.harvest(player.getUUID(), "Alex");
-        assertEquals(List.of("bar off", "chat"), finish());
+        assertEquals(List.of("bar off", "chat", "chat"), finish());
     }
 
     @Test

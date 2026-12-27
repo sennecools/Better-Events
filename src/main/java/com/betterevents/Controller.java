@@ -30,7 +30,7 @@ public final class Controller {
     private Config config;
     // Keeps the config the event started with, so a reload cannot change the rules halfway.
     private Active active;
-    private Round last;
+    private Active last;
 
     public Controller(MinecraftServer server, Config config) {
         this(server, config, new ServerHost(server), RandomGenerator.getDefault());
@@ -101,9 +101,14 @@ public final class Controller {
         }
     }
 
-    /** The event that ended most recently, or null. */
+    /** The event that ended most recently, or null. Older Better-UI versions read this by name. */
     Round last() {
-        return last;
+        return last == null ? null : last.round();
+    }
+
+    /** The config the most recent event ran and paid with, or null when there is no such event. */
+    Config lastConfig() {
+        return last == null ? null : last.config();
     }
 
     // Older Better-UI versions read this by name.
@@ -166,7 +171,7 @@ public final class Controller {
         }
         long now = host.now();
         long duration = config.durationMillis(type);
-        Round round = new Round(type, config.profile(), now, now + duration, random, config.pointsGoal(type));
+        Round round = new Round(type, config.profile(), now, now + duration, random);
         active = new Active(round, config);
         scheduler.started(type, now);
         BetterEvents.publishChatFilter(round.filter());
@@ -193,13 +198,14 @@ public final class Controller {
     private Active settle() {
         Active done = active;
         active = null;
-        last = done.round();
+        last = done;
+        Round round = done.round();
         BetterEvents.publishChatFilter(AnswerFilter.NONE);
-        LOGGER.info("Event {} ended with {} ranked players", last.type().id(), last.standings().size());
+        LOGGER.info("Event {} ended with {} ranked players", round.type().id(), round.standings().size());
         try {
-            host.pay(last, done.config());
+            host.pay(round, done.config());
         } catch (RuntimeException e) {
-            LOGGER.error("Could not pay the rewards of event {}", last.type().id(), e);
+            LOGGER.error("Could not pay the rewards of event {}", round.type().id(), e);
         }
         return done;
     }
