@@ -148,8 +148,8 @@ Good to know:
 | `/event` | Opens the Events tab if you have [Better-UI](#optional-mods). Otherwise the same as `/event status` | Everyone, console |
 | `/event status` | Shows the running event in chat with the reward, your progress and the scores. Without one, it shows the time until the next event, the last result and the possible events | Everyone, console |
 | `/event submit` | Hands in scavenger hunt items from your inventory. Renamed, enchanted or filled items only count when held | Players |
-| `/event hide` | Hides the boss bar, titles and countdown for you, until the server restarts. Chat messages stay | Players |
-| `/event show` | Shows them again | Players |
+| `/event hide` | Hides the boss bar, titles and countdown for you. Chat messages stay. With [Better-UI](#optional-mods) 3.6.0 or newer on the server your choice is saved, otherwise it lasts until the server restarts | Players |
+| `/event show` | Shows them again, and saves that in the same way | Players |
 | `/event start <type>` | Starts an event now. Ignores `minPlayers`, but not `minTps` or the profile | Operators, console |
 | `/event stop` | Ends the running event and pays the rewards | Operators, console |
 | `/event reload` | Reloads `config/betterevents-settings.json` | Operators, console |

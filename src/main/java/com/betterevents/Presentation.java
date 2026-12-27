@@ -59,7 +59,9 @@ public final class Presentation {
     }
 
     private final MinecraftServer server;
+    private final NoticePreferences notices;
     private final Map<UUID, Bar> bars = new HashMap<>();
+    // Only used without the notice settings of Better-UI; Better-UI 3.5.0 and older read this field by name.
     private final Set<UUID> hidden = new HashSet<>();
     // Login times of players who may still see the loading screen, which swallows titles.
     private final Map<UUID, Long> joins = new HashMap<>();
@@ -69,7 +71,12 @@ public final class Presentation {
     private int lastCue;
 
     public Presentation(MinecraftServer server) {
+        this(server, NoticePreferences.BETTER_UI);
+    }
+
+    Presentation(MinecraftServer server, NoticePreferences notices) {
         this.server = Objects.requireNonNull(server, "server");
+        this.notices = Objects.requireNonNull(notices, "notices");
     }
 
     public void start(Round started, Config startConfig) {
@@ -82,7 +89,7 @@ public final class Presentation {
 
         Component message = announcement(started, startConfig, false, now, ModList.get()::isLoaded);
         server.getPlayerList().broadcastSystemMessage(message,
-            player -> joins.containsKey(player.getUUID()) ? null : message, false);
+            player -> !joins.containsKey(player.getUUID()) && wantsChat(player) ? message : null, false);
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
             if (!joins.containsKey(player.getUUID())) {
                 display(player);
@@ -112,12 +119,16 @@ public final class Presentation {
             if (joinedMillis != null) {
                 if (loaded(joinedMillis, nowMillis)) {
                     joins.remove(id);
-                    player.sendSystemMessage(announcement(active, config, true, nowMillis, ModList.get()::isLoaded));
+                    if (wantsChat(player)) {
+                        player.sendSystemMessage(announcement(active, config, true, nowMillis, ModList.get()::isLoaded));
+                    }
                     display(player);
                 }
-            } else if (!hidden.contains(id)) {
-                updateBar(player);
-                cue.ifPresent(second -> playCue(player, second));
+            } else {
+                refreshBar(player);
+                if (cue.isPresent() && wantsPopup(player)) {
+                    playCue(player, cue.getAsInt());
+                }
             }
         }
     }
@@ -126,13 +137,13 @@ public final class Presentation {
         if (round == null || points <= 0) {
             return;
         }
-        UUID id = player.getUUID();
-        player.displayClientMessage(Component.literal(feedbackText(round, id, points))
-            .withStyle(ChatFormatting.GREEN), true);
-        player.playNotifySound(SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.MASTER, 0.35F, 1.4F);
-        if (!hidden.contains(id)) {
-            updateBar(player);
+        // A quiz point answers the player's own message, so that one always arrives.
+        if (round.type().flash() || notices.wants(player, NoticePreferences.PROGRESS, true)) {
+            player.displayClientMessage(Component.literal(feedbackText(round, player.getUUID(), points))
+                .withStyle(ChatFormatting.GREEN), true);
+            player.playNotifySound(SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.MASTER, 0.35F, 1.4F);
         }
+        refreshBar(player);
     }
 
     public void finish(Round finished, Config finishedConfig) {
@@ -149,7 +160,7 @@ public final class Presentation {
                 .append(Component.literal(entry.name()).withStyle(ChatFormatting.WHITE))
                 .append(Component.literal(" - " + points(entry.points())).withStyle(ChatFormatting.GRAY));
         }
-        server.getPlayerList().broadcastSystemMessage(results, false);
+        server.getPlayerList().broadcastSystemMessage(results, player -> wantsChat(player) ? results : null, false);
 
         for (Round.Entry entry : podium) {
             ServerPlayer winner = server.getPlayerList().getPlayer(entry.id());
@@ -169,19 +180,46 @@ public final class Presentation {
     }
 
     public void hide(UUID id) {
-        hidden.add(id);
-        Bar bar = bars.remove(id);
-        if (bar != null) {
-            bar.remove();
-        }
+        chooseDisplay(id, false);
     }
 
     public void show(UUID id) {
-        hidden.remove(id);
+        chooseDisplay(id, true);
+    }
+
+    private void chooseDisplay(UUID id, boolean on) {
         ServerPlayer player = server.getPlayerList().getPlayer(id);
-        if (round != null && player != null) {
-            updateBar(player);
+        if (player == null) {
+            return;
         }
+        if (notices.available()) {
+            // Both without looking at their state, which can be mixed or overruled by "Only the important ones".
+            notices.set(player, NoticePreferences.POPUP, on);
+            notices.set(player, NoticePreferences.BAR, on);
+        } else if (on) {
+            hidden.remove(id);
+        } else {
+            hidden.add(id);
+        }
+        if (round != null) {
+            refreshBar(player);
+        }
+    }
+
+    private boolean wantsPopup(ServerPlayer player) {
+        return notices.wants(player, NoticePreferences.POPUP, !hidden.contains(player.getUUID()));
+    }
+
+    private boolean wantsBar(ServerPlayer player) {
+        return notices.wants(player, NoticePreferences.BAR, !hidden.contains(player.getUUID()));
+    }
+
+    private boolean wantsChat(ServerPlayer player) {
+        return notices.wants(player, NoticePreferences.CHAT, true);
+    }
+
+    private boolean wantsFireworks(ServerPlayer player) {
+        return notices.wants(player, NoticePreferences.FIREWORKS, true);
     }
 
     static List<Round.Entry> podium(Round round) {
@@ -265,7 +303,11 @@ public final class Presentation {
     }
 
     static String subtitle(String task) {
-        return task.length() <= MAX_SUBTITLE ? task : "See chat for details";
+        return subtitle(task, "See chat for details");
+    }
+
+    private static String subtitle(String task, String tooLong) {
+        return task.length() <= MAX_SUBTITLE ? task : tooLong;
     }
 
     static String displayName(EventType type) {
@@ -313,13 +355,27 @@ public final class Presentation {
     }
 
     private void display(ServerPlayer player) {
-        if (hidden.contains(player.getUUID())) {
+        if (wantsPopup(player)) {
+            String task = EventText.task(round);
+            String line = wantsChat(player) ? subtitle(task) : subtitle(task, "Use /event for details");
+            title(player,
+                Component.literal(displayName(round.type())).withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD),
+                Component.literal(line).withStyle(ChatFormatting.YELLOW), 10, 60, 20);
+            player.playNotifySound(SoundEvents.NOTE_BLOCK_BELL.value(), SoundSource.MASTER, 0.7F, 1.2F);
+        }
+        refreshBar(player);
+    }
+
+    /** Shows, updates or takes away the bar, whichever the player wants now. */
+    private void refreshBar(ServerPlayer player) {
+        if (wantsBar(player)) {
+            updateBar(player);
             return;
         }
-        title(player, Component.literal(displayName(round.type())).withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD),
-            Component.literal(subtitle(EventText.task(round))).withStyle(ChatFormatting.YELLOW), 10, 60, 20);
-        player.playNotifySound(SoundEvents.NOTE_BLOCK_BELL.value(), SoundSource.MASTER, 0.7F, 1.2F);
-        updateBar(player);
+        Bar bar = bars.remove(player.getUUID());
+        if (bar != null) {
+            bar.remove();
+        }
     }
 
     private void updateBar(ServerPlayer player) {
@@ -366,19 +422,21 @@ public final class Presentation {
         player.connection.send(new ClientboundSetTitleTextPacket(title));
     }
 
-    private static void celebrate(ServerPlayer winner) {
+    private void celebrate(ServerPlayer winner) {
         if (winner.isSpectator() || winner.isInvisible()) {
             return;
         }
-        winner.playNotifySound(SoundEvents.UI_TOAST_CHALLENGE_COMPLETE, SoundSource.MASTER, 0.7F, 1.0F);
+        if (wantsFireworks(winner)) {
+            winner.playNotifySound(SoundEvents.UI_TOAST_CHALLENGE_COMPLETE, SoundSource.MASTER, 0.7F, 1.0F);
+        }
         burst(winner, 0.0, 6.0, 0.0, FireworkExplosion.Shape.LARGE_BALL, IntList.of(0xFFD700, 0xFFA500));
         burst(winner, 3.0, 5.0, 2.0, FireworkExplosion.Shape.STAR, IntList.of(0x55FFFF, 0xFFFFFF));
         burst(winner, -3.0, 5.0, -2.0, FireworkExplosion.Shape.BURST, IntList.of(0xFF55FF, 0x55FF55));
     }
 
     // Packets only: a rocket that exists on the server would damage everything near it.
-    private static void burst(ServerPlayer winner, double dx, double dy, double dz,
-                              FireworkExplosion.Shape shape, IntList colors) {
+    private void burst(ServerPlayer winner, double dx, double dy, double dz,
+                       FireworkExplosion.Shape shape, IntList colors) {
         ServerLevel level = winner.serverLevel();
         ItemStack stack = new ItemStack(Items.FIREWORK_ROCKET);
         stack.set(DataComponents.FIREWORKS,
@@ -391,7 +449,7 @@ public final class Presentation {
             new ClientboundEntityEventPacket(rocket, EntityEvent.FIREWORKS_EXPLODE),
             new ClientboundRemoveEntitiesPacket(rocket.getId())));
         for (ServerPlayer viewer : level.players()) {
-            if (viewer.distanceToSqr(rocket) <= FIREWORK_RANGE * FIREWORK_RANGE) {
+            if (viewer.distanceToSqr(rocket) <= FIREWORK_RANGE * FIREWORK_RANGE && wantsFireworks(viewer)) {
                 viewer.connection.send(packet);
             }
         }
