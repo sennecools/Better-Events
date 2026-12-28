@@ -21,13 +21,14 @@ scavenger hunt, fishing derby or trivia question, keeps score, and rewards every
 
 ## Screenshots
 
-These pictures were made with version 1.0.0. Texts and points look a little different now.
+The boss bar shows your score, place and time left. Type `/event status` to see the standings and prizes in chat.
+The server shown here uses SimpleEconomy for coins and Better-Leveling for XP.
 
-![An active Scavenger Hunt: the boss bar shows time left, rank and points, and the action bar confirms a +15 point submission](docs/screenshots/event-active.png)
+![Fishing Derby standings and prizes in chat](docs/screenshots/event-active.png)
 
 | Event start | Results and rewards |
 |:-:|:-:|
-| ![Event start with a gold Scavenger Hunt title, a full boss bar and the target items listed in chat](docs/screenshots/event-start.png) | ![Event results with the top three in chat, winner fireworks and reward items in the hotbar](docs/screenshots/event-results.png) |
+| ![Fishing Derby rules and starting timer](docs/screenshots/event-start.png) | ![Final scores and the second-place reward](docs/screenshots/event-results.png) |
 
 ## Features
 
@@ -80,6 +81,7 @@ Points events have no goal and no maximum: they run until the time is up.
 - The prizes do not depend on how many players join. If you are the only one who scores, you are 1st.
 
 If you do not score, you get nothing. The top three of every event are named in chat, and the winner gets fireworks.
+After a points event, everyone who scored also gets a private message with their own place and reward.
 
 In the list and answer events, everyone who scored also gets the community goal reward if all players together score enough
 points. Points events do not have this bonus.
@@ -119,11 +121,10 @@ add their own events and questions to it.
 
 ### Hidden answers
 
-While trivia or word scramble runs, a chat message does not reach other players, Discord or the web map when it contains:
-
-- the answer, also inside a sentence, with other capitals, accents, spaces, punctuation or colour codes, or typed again by
-  someone who already had it right;
-- in word scramble, a word with exactly the same letters as the answer.
+During trivia and word scramble, messages containing the answer stay hidden from other players, Discord and the web map.
+This includes answers inside sentences and repeats from players who already guessed correctly. The filter ignores changes
+in capitalization, accents, spacing, punctuation and color codes. It also checks common plurals ending in `s` or `es`.
+In word scramble, it hides any word with the same letters as the answer.
 
 The sender gets a private message that says what happened. A sentence with the answer in it is hidden but does not count:
 only the answer on its own does. Other wrong guesses appear in chat as normal. The answer is not posted in chat afterwards
@@ -156,7 +157,7 @@ Good to know:
 | Command | What it does | Who can use it |
 |---|---|---|
 | `/event` | Opens the Events tab if you have [Better-UI](#optional-mods). Otherwise the same as `/event status` | Everyone, console |
-| `/event status` | Shows the running event in chat with the reward, your progress and the scores. Without one, it shows the time until the next event, the last result and the possible events | Everyone, console |
+| `/event status` | Shows the running event in chat with the prizes, your progress and the scores. Without one, it shows the time until the next event, the last result and the possible events | Everyone, console |
 | `/event submit` | Hands in scavenger hunt items from your inventory. Renamed, enchanted or filled items only count when held | Players |
 | `/event hide` | Hides the boss bar, titles and countdown for you. Chat messages stay. With [Better-UI](#optional-mods) 3.6.0 or newer on the server your choice is saved, otherwise it lasts until the server restarts | Players |
 | `/event show` | Shows them again, and saves that in the same way | Players |
@@ -396,12 +397,13 @@ Better-Events runs without these. It detects them when they are installed on the
 | Cobblemon 1.7.0 or newer | Needed for the three `allthemons` events |
 | [SimpleEconomy](https://github.com/sennecools/SimpleEconomy) 2.0.0 or newer | Pays the `coins` rewards |
 | [Better-Leveling](https://github.com/sennecools/Better-Leveling) | Gives the `xp` rewards |
-| [Better-UI](https://github.com/sennecools/Better-UI) 3.3.0 or newer | `/event` opens an Events tab. Version 3.5.0 adds your progress, a checklist and an answer box. Needed on the server and on the player's client. |
+| [Better-UI](https://github.com/sennecools/Better-UI) 3.3.0 or newer | `/event` opens the Events tab. Version 3.5.0 adds your progress, a checklist and an answer box. Version 3.7.0 adds the prizes for each place. Install it on both the server and the player's client. |
 | [Better-Discord-Link](https://github.com/sennecools/Better-Discord-Link) 1.1.1 | Messages from Discord or a linked server that give the answer away are not shown in game. This includes edits, replies and file names. |
 | [Better-Map](https://github.com/sennecools/Better-Map) 1.0.0 | Messages from the web map that give the answer away are refused, also when they reply to one |
 
-Without SimpleEconomy or Better-Leveling, `coins` or `xp` are skipped and players still get their items. Players without
-Better-UI can take part in everything through chat and the boss bar.
+Without SimpleEconomy or Better-Leveling, `coins` or `xp` are skipped and not announced. Players still get their items.
+Better-Events has no menu of its own. Players without Better-UI see the prizes in chat and with `/event status`, and can
+take part in everything through chat and the boss bar.
 
 The checks for Better-Discord-Link and Better-Map are made for the versions in the table. Another version may work
 differently inside, so test them with a trivia round after you update one of those mods.
