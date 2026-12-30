@@ -14,12 +14,66 @@ final class BetterUi {
     private static final String MOD_ID = "betterui";
     private static final String PACKAGE = "com.senne.betterui.";
 
+    /** Draws nothing without Better-UI, with a version that has no event HUD, or for a client that cannot show it. */
+    static final Presentation.Hud EVENT_HUD = new Presentation.Hud() {
+        @Override
+        public boolean canShow(ServerPlayer player) {
+            return ModList.get().isLoaded(MOD_ID) && HudApi.FOUND.map(api -> api.canShow(player)).orElse(false);
+        }
+
+        @Override
+        public boolean show(ServerPlayer player, String json) {
+            return ModList.get().isLoaded(MOD_ID) && HudApi.FOUND.map(api -> api.show(player, json)).orElse(false);
+        }
+    };
+
     private BetterUi() {
     }
 
     /** Opens the Events tab; false when Better-UI is missing here or the player's client cannot show it. */
     static boolean openEvents(ServerPlayer player) {
         return ModList.get().isLoaded(MOD_ID) && Api.FOUND.map(api -> api.openEvents(player)).orElse(false);
+    }
+
+    private record HudApi(Method canShow, Method show) {
+        private static final Optional<HudApi> FOUND = find();
+        private static boolean failureLogged;
+
+        private static Optional<HudApi> find() {
+            try {
+                Class<?> network = Class.forName(PACKAGE + "Network");
+                Method canShow = network.getMethod("canShowEvent", ServerPlayer.class);
+                Method show = network.getMethod("showEvent", ServerPlayer.class, String.class);
+                if (canShow.getReturnType() != boolean.class || show.getReturnType() != boolean.class) {
+                    throw new NoSuchMethodException(canShow + " or " + show + " does not return a boolean");
+                }
+                return Optional.of(new HudApi(canShow, show));
+            } catch (ReflectiveOperationException | LinkageError e) {
+                LOGGER.info("This Better-UI version has no event HUD, events use the vanilla bar and titles: {}", e.toString());
+                return Optional.empty();
+            }
+        }
+
+        private boolean canShow(ServerPlayer player) {
+            return call(canShow, player);
+        }
+
+        private boolean show(ServerPlayer player, String json) {
+            return call(show, player, json);
+        }
+
+        private static boolean call(Method method, Object... arguments) {
+            try {
+                return (boolean) method.invoke(null, arguments);
+            } catch (ReflectiveOperationException e) {
+                // The event calls this every second.
+                if (!failureLogged) {
+                    failureLogged = true;
+                    LOGGER.error("Better-UI failed to show an event, using the vanilla bar and titles", e);
+                }
+                return false;
+            }
+        }
     }
 
     private record Api(Method open, Object eventsTab) {

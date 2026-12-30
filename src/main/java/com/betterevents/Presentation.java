@@ -52,6 +52,23 @@ public final class Presentation {
     private static final int MAX_SUBTITLE = 45;
     private static final long JOIN_DELAY_MILLIS = 2_000;
     private static final double FIREWORK_RANGE = 64.0;
+    private static final String START = "start";
+    private static final String UPDATE = "update";
+    private static final String FINISH = "finish";
+    private static final String CLEAR_JSON = "{\"phase\":\"clear\"}";
+    // Better-UI draws its icon in place of the text with this insertion; other clients show the text.
+    private static final String ICON_INSTEAD = "betterui:icon-instead:";
+
+    /** The event bar and pop-up that Better-UI draws on the client. */
+    interface Hud {
+        boolean canShow(ServerPlayer player);
+
+        /** False when nothing was sent. */
+        boolean show(ServerPlayer player, String json);
+    }
+
+    private record Shown(ServerPlayer player, String state) {
+    }
 
     private record Bar(ServerPlayer player, ServerBossEvent event) {
         void remove() {
@@ -61,7 +78,10 @@ public final class Presentation {
 
     private final MinecraftServer server;
     private final NoticePreferences notices;
+    private final Hud hud;
     private final Map<UUID, Bar> bars = new HashMap<>();
+    // Players whose client draws the event itself, with what it was last told.
+    private final Map<UUID, Shown> huds = new HashMap<>();
     // Only used without the notice settings of Better-UI; Better-UI 3.5.0 and older read this field by name.
     private final Set<UUID> hidden = new HashSet<>();
     // Login times of players who may still see the loading screen, which swallows titles.
@@ -76,8 +96,13 @@ public final class Presentation {
     }
 
     Presentation(MinecraftServer server, NoticePreferences notices) {
+        this(server, notices, BetterUi.EVENT_HUD);
+    }
+
+    Presentation(MinecraftServer server, NoticePreferences notices, Hud hud) {
         this.server = Objects.requireNonNull(server, "server");
         this.notices = Objects.requireNonNull(notices, "notices");
+        this.hud = Objects.requireNonNull(hud, "hud");
     }
 
     public void start(Round started, Config startConfig) {
@@ -89,11 +114,16 @@ public final class Presentation {
         joins.values().removeIf(joinedMillis -> loaded(joinedMillis, now));
 
         Component message = announcement(started, startConfig, false, now, ModList.get()::isLoaded);
-        server.getPlayerList().broadcastSystemMessage(message,
-            player -> !joins.containsKey(player.getUUID()) && wantsChat(player) ? message : null, false);
+        Component line = startLine(started, false);
+        server.getPlayerList().broadcastSystemMessage(message, player -> {
+            if (joins.containsKey(player.getUUID()) || !wantsChat(player)) {
+                return null;
+            }
+            return hasHudBar(player) ? line : message;
+        }, false);
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
             if (!joins.containsKey(player.getUUID())) {
-                display(player);
+                display(player, START);
             }
         }
         Discord.started(started, startConfig);
@@ -102,6 +132,8 @@ public final class Presentation {
     /** Call at every login, also when no event runs; a running event is shown once the client has loaded. */
     void joined(ServerPlayer player) {
         joins.put(player.getUUID(), System.currentTimeMillis());
+        // A new connection starts without the event, also when the player was back before the next tick.
+        huds.remove(player.getUUID());
     }
 
     public void tick(Round active, long nowMillis) {
@@ -110,6 +142,7 @@ public final class Presentation {
         Set<UUID> online = server.getPlayerList().getPlayers().stream()
             .map(ServerPlayer::getUUID).collect(Collectors.toSet());
         bars.keySet().retainAll(online);
+        huds.keySet().retainAll(online);
         joins.keySet().retainAll(online);
 
         OptionalInt cue = cue(active.endMillis() - nowMillis, lastCue);
@@ -121,12 +154,13 @@ public final class Presentation {
                 if (loaded(joinedMillis, nowMillis)) {
                     joins.remove(id);
                     if (wantsChat(player)) {
-                        player.sendSystemMessage(announcement(active, config, true, nowMillis, ModList.get()::isLoaded));
+                        player.sendSystemMessage(hasHudBar(player) ? startLine(active, true)
+                            : announcement(active, config, true, nowMillis, ModList.get()::isLoaded));
                     }
-                    display(player);
+                    display(player, UPDATE);
                 }
             } else {
-                refreshBar(player);
+                refresh(player);
                 if (cue.isPresent() && wantsPopup(player)) {
                     playCue(player, cue.getAsInt());
                 }
@@ -143,7 +177,7 @@ public final class Presentation {
                 .withStyle(ChatFormatting.GREEN), true);
             player.playNotifySound(SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.MASTER, 0.35F, 1.4F);
         }
-        refreshBar(player);
+        refreshNow(player);
     }
 
     // Points here only come from a quiz answer or /event submit, which takes items, so they are always confirmed.
@@ -153,6 +187,17 @@ public final class Presentation {
 
     public void finish(Round finished, Config finishedConfig) {
         removeBars();
+        round = finished;
+        config = finishedConfig;
+        joins.values().removeIf(joinedMillis -> loaded(joinedMillis, System.currentTimeMillis()));
+        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+            if (joins.containsKey(player.getUUID())) {
+                clearHud(player);
+            } else {
+                showHud(player, FINISH);
+            }
+        }
+        huds.clear();
         round = null;
         config = null;
 
@@ -185,6 +230,8 @@ public final class Presentation {
 
     public void clear() {
         removeBars();
+        server.getPlayerList().getPlayers().forEach(this::clearHud);
+        huds.clear();
         hidden.clear();
         joins.clear();
         round = null;
@@ -214,7 +261,10 @@ public final class Presentation {
             hidden.add(id);
         }
         if (round != null) {
-            refreshBar(player);
+            refreshNow(player);
+        } else if (!on) {
+            // The result of the last event may still be on the screen.
+            hud.show(player, CLEAR_JSON);
         }
     }
 
@@ -244,7 +294,7 @@ public final class Presentation {
 
     static MutableComponent announcement(Round round, Config config, boolean joining, long nowMillis,
                                          Predicate<String> installed) {
-        MutableComponent message = prefix()
+        MutableComponent message = iconPrefix(round.type())
             .append(Component.literal(displayName(round.type()) + (joining ? " is running!" : " has started!"))
                 .withStyle(ChatFormatting.GOLD))
             .append(Component.literal("\n" + assignment(round)).withStyle(ChatFormatting.WHITE))
@@ -255,7 +305,16 @@ public final class Presentation {
         String time = joining
             ? countdown(round.endMillis() - nowMillis) + " left."
             : "Lasts " + EventText.length(round.endMillis() - round.startMillis()) + ".";
-        return message.append(Component.literal("\n" + time + " ").withStyle(ChatFormatting.YELLOW)).append(openButton());
+        return message.append(Component.literal("\n" + time + " ").withStyle(ChatFormatting.YELLOW)).append(
+            openButton("[Open event]", ChatFormatting.AQUA, true));
+    }
+
+    /** The short form for a player whose event bar keeps the task on screen. */
+    static MutableComponent startLine(Round round, boolean joining) {
+        return iconPrefix(round.type())
+            .append(Component.literal(displayName(round.type())).withStyle(ChatFormatting.GOLD))
+            .append(Component.literal(joining ? " is running " : " has started ").withStyle(ChatFormatting.GRAY))
+            .append(openButton("[Open]", ChatFormatting.GREEN, false));
     }
 
     private static List<String> rewardLines(EventType type, Config config, Predicate<String> installed) {
@@ -284,10 +343,10 @@ public final class Presentation {
         return results;
     }
 
-    private static Component openButton() {
-        return Component.literal("[Open event]").withStyle(style -> style
-            .withColor(ChatFormatting.AQUA)
-            .withUnderlined(true)
+    private static Component openButton(String label, ChatFormatting color, boolean underlined) {
+        return Component.literal(label).withStyle(style -> style
+            .withColor(color)
+            .withUnderlined(underlined)
             .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/event"))
             .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT,
                 Component.literal("See the task, your progress and the reward"))));
@@ -433,24 +492,91 @@ public final class Presentation {
         return seconds > 0 && seconds < lastCue ? OptionalInt.of((int) seconds) : OptionalInt.empty();
     }
 
-    private void display(ServerPlayer player) {
+    private void display(ServerPlayer player, String phase) {
+        boolean drawn = showHud(player, phase);
         if (wantsPopup(player)) {
-            String headline = EventText.headline(round);
-            String line = wantsChat(player) ? subtitle(headline) : subtitle(headline, "Use /event for details");
-            title(player,
-                Component.literal(displayName(round.type())).withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD),
-                Component.literal(line).withStyle(ChatFormatting.YELLOW), 10, 60, 20);
+            if (!drawn) {
+                String headline = EventText.headline(round);
+                String line = wantsChat(player) ? subtitle(headline) : subtitle(headline, "Use /event for details");
+                title(player,
+                    Component.literal(displayName(round.type())).withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD),
+                    Component.literal(line).withStyle(ChatFormatting.YELLOW), 10, 60, 20);
+            }
             player.playNotifySound(SoundEvents.NOTE_BLOCK_BELL.value(), SoundSource.MASTER, 0.7F, 1.2F);
         }
-        refreshBar(player);
+        showBar(player, drawn);
+    }
+
+    private void refresh(ServerPlayer player) {
+        showBar(player, showHud(player, UPDATE));
+    }
+
+    /** For a change between two ticks, so the client does not get the time left of the last tick. */
+    private void refreshNow(ServerPlayer player) {
+        if (round != null) {
+            now = Math.max(now, System.currentTimeMillis());
+            refresh(player);
+        }
+    }
+
+    private void showBar(ServerPlayer player, boolean drawnByHud) {
+        if (drawnByHud) {
+            removeBar(player);
+        } else {
+            refreshBar(player);
+        }
+    }
+
+    /** Whether the client draws the event, so the vanilla bar and titles must stay away. */
+    private boolean showHud(ServerPlayer player, String phase) {
+        boolean bar = wantsBar(player);
+        boolean popup = wantsPopup(player);
+        if (!bar && !popup || !hud.canShow(player)) {
+            clearHud(player);
+            return false;
+        }
+        boolean fireworks = wantsFireworks(player);
+        // The fixed time leaves only what the client cannot count down itself.
+        String state = hudJson(player, round.startMillis(), UPDATE, bar, popup, fireworks);
+        Shown shown = huds.get(player.getUUID());
+        if (phase.equals(UPDATE) && shown != null && shown.player() == player && shown.state().equals(state)) {
+            return true;
+        }
+        if (!hud.show(player, hudJson(player, now, phase, bar, popup, fireworks))) {
+            clearHud(player);
+            return false;
+        }
+        huds.put(player.getUUID(), new Shown(player, state));
+        return true;
+    }
+
+    private String hudJson(ServerPlayer player, long nowMillis, String phase, boolean bar, boolean popup,
+                           boolean fireworks) {
+        return EventHudPayload.json(round, config, player.getUUID(), nowMillis, phase, bar, popup, fireworks,
+            ModList.get()::isLoaded);
+    }
+
+    private void clearHud(ServerPlayer player) {
+        if (huds.remove(player.getUUID()) != null) {
+            hud.show(player, CLEAR_JSON);
+        }
+    }
+
+    // The pop-up alone is gone in seconds and has only a short task, so without the bar chat tells everything.
+    private boolean hasHudBar(ServerPlayer player) {
+        return wantsBar(player) && hud.canShow(player);
     }
 
     /** Shows, updates or takes away the bar, whichever the player wants now. */
     private void refreshBar(ServerPlayer player) {
         if (wantsBar(player)) {
             updateBar(player);
-            return;
+        } else {
+            removeBar(player);
         }
+    }
+
+    private void removeBar(ServerPlayer player) {
         Bar bar = bars.remove(player.getUUID());
         if (bar != null) {
             bar.remove();
@@ -485,7 +611,7 @@ public final class Presentation {
     private void playCue(ServerPlayer player, int second) {
         player.playNotifySound(SoundEvents.NOTE_BLOCK_HAT.value(), SoundSource.MASTER, 0.6F,
             second <= TITLE_CUE_SECONDS ? 1.6F : 1.0F);
-        if (second <= TITLE_CUE_SECONDS) {
+        if (second <= TITLE_CUE_SECONDS && !huds.containsKey(player.getUUID())) {
             title(player, Component.literal(Integer.toString(second)).withStyle(ChatFormatting.RED),
                 Component.empty(), 0, 15, 5);
         }
@@ -493,6 +619,11 @@ public final class Presentation {
 
     private static MutableComponent prefix() {
         return Component.literal("[Events] ").withStyle(ChatFormatting.AQUA);
+    }
+
+    private static MutableComponent iconPrefix(EventType type) {
+        String icon = "{count:1,id:\"" + EventHudPayload.icon(type) + "\"}";
+        return Component.empty().append(prefix().withStyle(style -> style.withInsertion(ICON_INSTEAD + icon)));
     }
 
     private static void title(ServerPlayer player, Component title, Component subtitle, int in, int stay, int out) {

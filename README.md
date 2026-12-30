@@ -23,6 +23,7 @@ scavenger hunt, fishing derby or trivia question, keeps score, and rewards every
 
 The boss bar shows your score, place and time left. Type `/event status` to see the standings and prizes in chat.
 The server shown here uses SimpleEconomy for coins and Better-Leveling for XP.
+With Better-UI 4.2.0 or newer, players get an [event bar](#event-bar) instead of the boss bar.
 
 ![Fishing Derby standings and prizes in chat](docs/screenshots/event-active.png)
 
@@ -37,7 +38,7 @@ The server shown here uses SimpleEconomy for coins and Better-Leveling for XP.
   In the other events, everyone who finishes the list or gets the answer right wins the same full reward.
 - **Runs by itself.** Events start on a timer, wait until enough players are online and the TPS is healthy, and never
   repeat the previous type when another one is available.
-- **Clear for players.** The boss bar says what to do and how much time is left. Players who join halfway get the same
+- **Clear for players.** The boss bar or [event bar](#event-bar) says what to do and how much time is left. Players who join halfway get the same
   explanation.
 - **Answers stay secret.** During trivia and word scramble, chat messages that give the answer away are
   [hidden](#hidden-answers).
@@ -61,10 +62,37 @@ To check that it works, run `/event status`. It shows how long until the next ev
 ## How events work
 
 1. An event starts with a chat message, a title and a boss bar. They say what to do, what you can win and how long it
-   lasts: 90 seconds for trivia and word scramble, 10 minutes for the others.
-2. Take part as described under [Events](#events). The boss bar shows how you are doing, such as `2/5` or
+   lasts: 90 seconds for trivia and word scramble, 10 minutes for the others. With the [event bar](#event-bar) on, the
+   bar shows the task and the chat message is shorter.
+2. Take part as described under [Events](#events). The boss bar or event bar shows how you are doing, such as `2/5` or
    `35 points, 2nd place`.
 3. Rewards are paid when the event ends, also if you finish the list early.
+
+### Event bar
+
+A player gets the event bar in place of the boss bar, titles and title countdown when the server and the player's client
+both have Better-UI 4.2.0 or newer:
+
+- The start is announced with the event's name, icon and first prize or common reward, which then become the bar. The bar
+  shows the time left and turns red for the last ten seconds.
+- A box below it opens at the start, when your score or place changes and near the end. It shows the leader and your
+  place, the list with ticks, the question or the scrambled letters.
+- An event ends with the top three and their prizes, or with your result in list and answer events.
+
+Boss bars from the game and other mods move below it. The bar and pop-up choices in Better-UI and `/event hide` apply to
+it too:
+
+- With only the pop-up on, the task shows briefly when an event starts or when you join halfway, and the last three
+  seconds count down on their own. This also replaces the titles.
+- With both off, nothing is drawn.
+
+In chat, a player with the event bar on sees only a short line, such as `[Events] Trivia has started [Open]`, or
+`is running` after joining halfway. [Open] does what `/event` does. With the bar off, the full message with the task,
+rules and prizes stays, and its [Open event] does the same. Better-UI draws the event's icon in place of `[Events]` in
+these start messages.
+
+Everyone else gets the boss bar, titles and full chat message as before, including players without Better-UI or with an
+older version. Results and other chat messages are the same for everyone.
 
 There are three kinds of event:
 
@@ -159,7 +187,7 @@ Good to know:
 | `/event` | Opens the Events tab if you have [Better-UI](#optional-mods). Otherwise the same as `/event status` | Everyone, console |
 | `/event status` | Shows the running event in chat with the prizes, your progress and the scores. Without one, it shows the time until the next event, the last result and the possible events | Everyone, console |
 | `/event submit` | Hands in scavenger hunt items from your inventory. Renamed, enchanted or filled items only count when held | Players |
-| `/event hide` | Hides the boss bar, titles and countdown for you. Chat messages stay. With [Better-UI](#optional-mods) 3.6.0 or newer on the server your choice is saved, otherwise it lasts until the server restarts | Players |
+| `/event hide` | Hides the boss bar or event bar, titles and countdown for you. Chat messages stay. With [Better-UI](#optional-mods) 3.6.0 or newer on the server your choice is saved, otherwise it lasts until the server restarts | Players |
 | `/event show` | Shows them again, and saves that in the same way | Players |
 | `/event start <type>` | Starts an event now. Ignores `minPlayers`, but not `minTps` or the profile | Operators, console |
 | `/event stop` | Ends the running event and pays the rewards | Operators, console |
@@ -397,7 +425,7 @@ Better-Events runs without these. It detects them when they are installed on the
 | Cobblemon 1.7.0 or newer | Needed for the three `allthemons` events |
 | [SimpleEconomy](https://github.com/sennecools/SimpleEconomy) 2.0.0 or newer | Pays the `coins` rewards |
 | [Better-Leveling](https://github.com/sennecools/Better-Leveling) | Gives the `xp` rewards |
-| [Better-UI](https://github.com/sennecools/Better-UI) 3.3.0 or newer | `/event` opens the Events tab. Version 3.5.0 adds your progress, a checklist and an answer box. Version 3.7.0 adds the prizes for each place. Install it on both the server and the player's client. |
+| [Better-UI](https://github.com/sennecools/Better-UI) 3.3.0 or newer | `/event` opens the Events tab. Version 3.5.0 adds your progress, a checklist and an answer box. Version 3.7.0 adds the prizes for each place. Version 4.2.0 adds the [event bar](#event-bar). Install it on both the server and the player's client. |
 | [Better-Discord-Link](https://github.com/sennecools/Better-Discord-Link) 1.1.1 | Messages from Discord or a linked server that give the answer away are not shown in game. This includes edits, replies and file names. |
 | [Better-Map](https://github.com/sennecools/Better-Map) 1.0.0 | Messages from the web map that give the answer away are refused, also when they reply to one |
 
